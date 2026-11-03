@@ -5,7 +5,7 @@
 
 module prf
     import rv32_ooo_pkg::*;
-# (
+(
     input  logic clk_i,
     input  logic rst_ni,
 

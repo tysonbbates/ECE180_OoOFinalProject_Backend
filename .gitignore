@@ -1,0 +1,13 @@
+# Cocotb & Verilator build artifacts
+sim_build/
+build/
+results.xml
+*.vcd
+*.fst
+*.log
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
