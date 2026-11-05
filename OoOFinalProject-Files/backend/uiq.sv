@@ -3,17 +3,16 @@ module uiq
     import uiq_pkg::*;
 #(
     parameter int unsigned ISSUE_QUEUE_SIZE = 16,
-    // Set to 1 if stores must wait for the ROB head (team decision pending).
+    // Set to 1 if stores must wait for the ROB head before issuing, 0 if they can issue out-of-order
     parameter bit          STORES_HEAD_ONLY = 1'b0
 ) (
-    // System
     input  logic              clk_i,
     input  logic              rst_ni,
  
-    // Dispatch (from frontend_backend_if.dispatch_*)
-    input  lane_count_t       dispatch_count_i,
-    input  renamed_bundle_t   dispatch_bundle_i,
-    output lane_count_t       dispatch_accept_count_o,
+    // Dispatch
+    input  lane_count_t dispatch_count_i,
+    input  renamed_bundle_t dispatch_bundle_i,
+    output lane_count_t dispatch_accept_count_o,
  
     // PRF read data for the two dispatching lanes
     input  logic [XLEN-1:0]   prf_src1_val_0_i,
@@ -25,18 +24,18 @@ module uiq
     input  logic [XLEN-1:0]   prf_src2_val_1_i,
     input  logic              prf_src2_rdy_1_i,
  
-    // Completion buses (wakeup + value bypass)
+    // Inputs from completion buses (wakeup + value bypass)
     input  logic              completion_valid_0_i,
     input  execution_result_t completion_0_i,
     input  logic              completion_valid_1_i,
     input  execution_result_t completion_1_i,
  
-    // Branch resolution (from frontend_backend_if.branch_*)
+    // Inputs for branch resolution from frontend interface
     input  logic              branch_resolve_valid_i,
     input  logic              branch_mispredict_i,
-    input  rob_tag_t          branch_result_tag_i,   // unused: one unresolved branch at a time
+    input  rob_tag_t          branch_result_tag_i, 
  
-    // ROB head (from frontend_backend_if.rob_head_tag)
+    // ROB head from frontend interface 
     input  rob_tag_t          rob_head_tag_i,
  
     // Functional unit handshakes
@@ -63,12 +62,11 @@ module uiq
  
     // -------------------------------------------------------------------------
     // Local types and declarations
-    // -------------------------------------------------------------------------
     localparam int unsigned IDX_W   = $clog2(ISSUE_QUEUE_SIZE);
     localparam int unsigned COUNT_W = IDX_W + 1;
  
     typedef logic [COUNT_W-1:0]          uiq_count_t;
-    typedef logic [ISSUE_QUEUE_SIZE-1:0] uiq_mask_t;
+    typedef logic [ISSUE_QUEUE_SIZE-1:0] uiq_mask_t; //issue queue one-hot encoded mask type
  
     // State
     uiq_entry_t queue_q [ISSUE_QUEUE_SIZE];
@@ -101,9 +99,8 @@ module uiq
  
     // -------------------------------------------------------------------------
     // Helper functions
-    // -------------------------------------------------------------------------
  
-    // One-hot mask of the lowest-index (oldest) set bit.
+    // One-hot mask of the oldest set bit
     function automatic uiq_mask_t pick_oldest(input uiq_mask_t req);
         pick_oldest = '0;
         for (int i = 0; i < ISSUE_QUEUE_SIZE; i++) begin
@@ -115,8 +112,6 @@ module uiq
     endfunction
  
     // Build a queue entry from a dispatching uop and its PRF read data.
-    // A source the instruction does not use is ready by definition, which also
-    // avoids waiting on a don't-care psrc.
     function automatic uiq_entry_t make_entry(
         input renamed_uop_t     uop,
         input logic [XLEN-1:0]  val1,
@@ -124,62 +119,61 @@ module uiq
         input logic [XLEN-1:0]  val2,
         input logic             rdy2
     );
-        uiq_entry_t e;
-        e.valid      = 1'b1;
-        e.uop        = uop;
-        e.src1_ready = !uop.decoded.uses_rs1 || rdy1;
-        e.src1_value = uop.decoded.uses_rs1 ? val1 : '0;
-        e.src2_ready = !uop.decoded.uses_rs2 || rdy2;
-        e.src2_value = uop.decoded.uses_rs2 ? val2 : '0;
-        return e;
+        uiq_entry_t entry;
+        entry.valid      = 1'b1;
+        entry.uop        = uop;
+        entry.src1_ready = !uop.decoded.uses_rs1 || rdy1;
+        entry.src1_value = uop.decoded.uses_rs1 ? val1 : '0;
+        entry.src2_ready = !uop.decoded.uses_rs2 || rdy2;
+        entry.src2_value = uop.decoded.uses_rs2 ? val2 : '0;
+        return entry;
     endfunction
  
-    // Capture completion-bus values into any not-yet-ready source that matches.
-    // Used both for queued entries and for entries being dispatched this cycle
-    // (otherwise a same-cycle completion could be missed and the entry would
-    // wait forever).
+    // Capture completion-bus values into not-yet-ready source that matches.
+    // Check both queued entries and entries being dispatched
     function automatic uiq_entry_t apply_wakeup(
         input uiq_entry_t       e,
-        input logic             cv0,
-        input execution_result_t c0,
-        input logic             cv1,
-        input execution_result_t c1
+        input logic             completion_valid_0,
+        input execution_result_t completion_data_0,
+        input logic             completion_valid_1,
+        input execution_result_t completion_data_1
     );
         uiq_entry_t r;
         logic s1_hit0, s1_hit1, s2_hit0, s2_hit1;
  
         r = e;
  
-        s1_hit0 = cv0 && c0.writeback_valid && (e.uop.psrc1 == c0.writeback_pdst);
-        s1_hit1 = cv1 && c1.writeback_valid && (e.uop.psrc1 == c1.writeback_pdst);
-        s2_hit0 = cv0 && c0.writeback_valid && (e.uop.psrc2 == c0.writeback_pdst);
-        s2_hit1 = cv1 && c1.writeback_valid && (e.uop.psrc2 == c1.writeback_pdst);
+        s1_hit0 = completion_valid_0 && completion_data_0.writeback_valid && (e.uop.psrc1 == completion_data_0.writeback_pdst);
+        s1_hit1 = completion_valid_1 && completion_data_1.writeback_valid && (e.uop.psrc1 == completion_data_1.writeback_pdst);
+        s2_hit0 = completion_valid_0 && completion_data_0.writeback_valid && (e.uop.psrc2 == completion_data_0.writeback_pdst);
+        s2_hit1 = completion_valid_1 && completion_data_1.writeback_valid && (e.uop.psrc2 == completion_data_1.writeback_pdst);
  
         if (e.valid && !e.src1_ready) begin
             if (s1_hit0) begin
                 r.src1_ready = 1'b1;
-                r.src1_value = c0.value;
+                r.src1_value = completion_data_0.value;
             end else if (s1_hit1) begin
                 r.src1_ready = 1'b1;
-                r.src1_value = c1.value;
+                r.src1_value = completion_data_1.value;
             end
         end
  
         if (e.valid && !e.src2_ready) begin
             if (s2_hit0) begin
                 r.src2_ready = 1'b1;
-                r.src2_value = c0.value;
+                r.src2_value = completion_data_0.value;
             end else if (s2_hit1) begin
                 r.src2_ready = 1'b1;
-                r.src2_value = c1.value;
+                r.src2_value = completion_data_1.value;
             end
         end
  
         return r;
     endfunction
  
-    // Strip queue bookkeeping before handing a uop to a functional unit.
-    function automatic uiq_issue_t to_issue(input uiq_entry_t e);
+    // Strip queue internal bits before handing a uop to a unit
+    // must be called whenever issuing so that FU knows what to expect according to our internal interface
+    function automatic uiq_issue_t format_issue(input uiq_entry_t e);
         uiq_issue_t p;
         p.uop        = e.uop;
         p.src1_value = e.src1_value;
@@ -189,12 +183,8 @@ module uiq
  
     // -------------------------------------------------------------------------
     // Dispatch acceptance / backpressure
-    //
-    // Accepts an in-order prefix of the bundle.  Uses registered occupancy, so
-    // slots freed this cycle are not reusable until next cycle (deliberate:
-    // keeps issue/flush out of the dispatch-accept path).  Per the
-    // frontend_backend_if contract, nothing is accepted during a resolve.
-    // -------------------------------------------------------------------------
+        // Uses the registered occupancy -> slots freed this cycle aren't reusable until next cycle
+        // Per the frontend_backend_if contract, nothing is accepted during a resolve
     assign available_space = uiq_count_t'(ISSUE_QUEUE_SIZE) - occupancy_q;
  
     always_comb begin
@@ -208,32 +198,26 @@ module uiq
     end
  
     // -------------------------------------------------------------------------
-    // Stage 1: wakeup (queued entries and entries being dispatched)
-    // -------------------------------------------------------------------------
+    // Stage 1: wakeup queued entries and entries being dispatched
     logic lane1_dep_src1, lane1_dep_src2;
  
     always_comb begin
         for (int i = 0; i < ISSUE_QUEUE_SIZE; i++) begin
-            queue_woken[i] = apply_wakeup(queue_q[i],
-                                          completion_valid_0_i, completion_0_i,
-                                          completion_valid_1_i, completion_1_i);
- 
-            // A correctly resolved branch makes everything younger non-speculative.
-            // (On a mispredict those entries are flushed, so clearing is harmless.)
+            queue_woken[i] = apply_wakeup(queue_q[i],completion_valid_0_i, completion_0_i,completion_valid_1_i, completion_1_i);
+            // if correcly resolved, clear the under_unresolved_branch bit for younger instr.
             if (branch_resolve_valid_i)
                 queue_woken[i].uop.under_unresolved_branch = 1'b0;
         end
     end
  
-    // Intra-bundle dependency: lane1 reading lane0's destination must wait for
-    // it even if the PRF ready bit has not yet been cleared by rename.  Forcing
-    // not-ready is always correct when the dependency is real.
     always_comb begin
+         // incoming bundle dependency: lane1 reading lane0's destination must wait for lane0 to write back
         lane1_dep_src1 = dispatch_bundle_i.lane0.has_destination &&
                          (dispatch_bundle_i.lane1.psrc1 == dispatch_bundle_i.lane0.pdst);
         lane1_dep_src2 = dispatch_bundle_i.lane0.has_destination &&
                          (dispatch_bundle_i.lane1.psrc2 == dispatch_bundle_i.lane0.pdst);
- 
+
+        // must apply wakeup to the incoming lanes to ensure that same cycle completions are visible and don't create infinite holdup
         new_entry_0 = apply_wakeup(
             make_entry(dispatch_bundle_i.lane0,
                        prf_src1_val_0_i, prf_src1_rdy_0_i,
@@ -251,33 +235,29 @@ module uiq
  
     // -------------------------------------------------------------------------
     // Stage 2: branch misprediction flush
-    // Everything dispatched under the unresolved branch is wrong-path.
-    // -------------------------------------------------------------------------
     always_comb begin
         flush_mask = '0;
-        if (branch_resolve_valid_i && branch_mispredict_i) begin
+        if (branch_resolve_valid_i && branch_mispredict_i) begin //valid misprediction
             for (int i = 0; i < ISSUE_QUEUE_SIZE; i++)
-                flush_mask[i] = queue_q[i].valid && queue_q[i].uop.under_unresolved_branch;
+                flush_mask[i] = queue_q[i].valid && queue_q[i].uop.under_unresolved_branch; // set entries to be flsuhed
         end
     end
  
     // -------------------------------------------------------------------------
     // Stage 3a: request masks
-    // Squashed entries never request.  CSR (and optionally store) requests are
-    // head-only.
-    // -------------------------------------------------------------------------
+    // Squashed entries never request.  CSR can only issue at head of rob
     always_comb begin
         for (int i = 0; i < ISSUE_QUEUE_SIZE; i++) begin
             uop_class_e cls;
             logic       at_head;
  
-            cls     = queue_q[i].uop.decoded.uop_class;
+            cls = queue_q[i].uop.decoded.uop_class;
             at_head = (queue_q[i].uop.rob_tag == rob_head_tag_i);
  
             is_ready[i] = queue_q[i].valid &&
                           queue_q[i].src1_ready &&
                           queue_q[i].src2_ready &&
-                          !flush_mask[i];
+                          !flush_mask[i]; // valid, ready operands, and not going to be flushed
  
             alu_req[i]    = is_ready[i] && (cls == UOP_ALU);
             mem_req[i]    = is_ready[i] && ((cls == UOP_LOAD) ||
@@ -288,10 +268,8 @@ module uiq
     end
  
     // -------------------------------------------------------------------------
-    // Stage 3b: pick winners
-    // Unit readiness is applied before picking so a busy ALU does not hold the
-    // oldest op back from a free one.
-    // -------------------------------------------------------------------------
+    // Stage 3b: pick winners via age-dependent priority encoder
+    // only considers ready FUs 
     always_comb begin
         alu0_winner = issue_alu0_ready_i ? pick_oldest(alu_req) : '0;
         alu_rem_1   = alu_req & ~alu0_winner;
@@ -308,17 +286,15 @@ module uiq
  
     // -------------------------------------------------------------------------
     // Stage 3c: issue outputs and issue_mask
-    // Payload comes from queue_woken so the issued uop carries the cleared
-    // under_unresolved_branch bit when its branch resolves this cycle.  Source
-    // values are identical to queue_q's since issue requires registered ready.
-    // -------------------------------------------------------------------------
+    // Payload comes from queue_woken so the issued uop carries the cleared under_unresolved_branch bit when its branch resolves
+    // Source values are identical to queue_q's becuase issue requires registered ready
     always_comb begin
-        issue_alu0_valid_o   = |alu0_winner;
-        issue_alu1_valid_o   = |alu1_winner;
-        issue_alu2_valid_o   = |alu2_winner;
-        issue_mem_valid_o    = |mem_winner;
+        issue_alu0_valid_o = |alu0_winner;
+        issue_alu1_valid_o = |alu1_winner;
+        issue_alu2_valid_o = |alu2_winner;
+        issue_mem_valid_o = |mem_winner;
         issue_branch_valid_o = |branch_winner;
-        issue_csr_valid_o    = |csr_winner;
+        issue_csr_valid_o = |csr_winner;
  
         issue_alu0_o   = '0;
         issue_alu1_o   = '0;
@@ -327,26 +303,21 @@ module uiq
         issue_branch_o = '0;
         issue_csr_o    = '0;
  
-        issue_mask = alu0_winner | alu1_winner | alu2_winner |
-                     mem_winner  | branch_winner | csr_winner;
+        issue_mask = alu0_winner | alu1_winner | alu2_winner | mem_winner  | branch_winner | csr_winner;
  
         for (int i = 0; i < ISSUE_QUEUE_SIZE; i++) begin
-            if (alu0_winner[i])   issue_alu0_o   = to_issue(queue_woken[i]);
-            if (alu1_winner[i])   issue_alu1_o   = to_issue(queue_woken[i]);
-            if (alu2_winner[i])   issue_alu2_o   = to_issue(queue_woken[i]);
-            if (mem_winner[i])    issue_mem_o    = to_issue(queue_woken[i]);
-            if (branch_winner[i]) issue_branch_o = to_issue(queue_woken[i]);
-            if (csr_winner[i])    issue_csr_o    = to_issue(queue_woken[i]);
+            if (alu0_winner[i]) issue_alu0_o = format_issue(queue_woken[i]);
+            if (alu1_winner[i]) issue_alu1_o = format_issue(queue_woken[i]);
+            if (alu2_winner[i]) issue_alu2_o = format_issue(queue_woken[i]);
+            if (mem_winner[i]) issue_mem_o = format_issue(queue_woken[i]);
+            if (branch_winner[i]) issue_branch_o = format_issue(queue_woken[i]);
+            if (csr_winner[i]) issue_csr_o = format_issue(queue_woken[i]);
         end
     end
  
     // -------------------------------------------------------------------------
     // Stage 4: collapse removed entries, then append accepted dispatches
-    //
-    // shift_amt[j] = number of removed entries at or below j.  For a surviving
-    // entry j that equals the number of holes beneath it, so it moves to
-    // j - shift_amt[j].  Pull-style mux: each destination i scans sources j>=i.
-    // -------------------------------------------------------------------------
+    // Using a pull-style mux: each destination i scans sources j>=i
     always_comb begin
         remove_mask  = issue_mask | flush_mask;
  
