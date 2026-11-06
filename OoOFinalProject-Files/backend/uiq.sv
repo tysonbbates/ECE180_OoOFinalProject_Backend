@@ -4,7 +4,7 @@ module uiq
 #(
     parameter int unsigned ISSUE_QUEUE_SIZE = 16,
     // Set to 1 if stores must wait for the ROB head before issuing, 0 if they can issue out-of-order
-    parameter bit          STORES_HEAD_ONLY = 1'b0
+    parameter bit STORES_HEAD_ONLY = 1'b0
 ) (
     input  logic              clk_i,
     input  logic              rst_ni,
@@ -245,7 +245,7 @@ module uiq
  
     // -------------------------------------------------------------------------
     // Stage 3a: request masks
-    // Squashed entries never request.  CSR can only issue at head of rob
+    // to be flushed entries never request.  CSR can only issue at head of rob
     always_comb begin
         for (int i = 0; i < ISSUE_QUEUE_SIZE; i++) begin
             uop_class_e cls;
