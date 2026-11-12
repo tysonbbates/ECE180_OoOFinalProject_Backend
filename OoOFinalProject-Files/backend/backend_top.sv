@@ -11,21 +11,84 @@ module backend_top
     backend_memory_if.backend    mem_if
 );
 
-    // dispatch logic
+    // =========================================================================
+    // Issue Queue
+    // =========================================================================
 
-    logic dispatch_valid_0, dispatch_valid_1;
-    renamed_uop_t dispatch_uop_0, dispatch_uop_1;
+    // CDB wires — declared here so the IQ instantiation below can reference them;
+    // driven by completion_arb further down.
+    logic              cdb_valid_0;
+    execution_result_t cdb_result_0;
+    logic              cdb_valid_1;
+    execution_result_t cdb_result_1;
 
-    // Lane 0 is always valid when dispatch_count >= 1.
-    assign dispatch_valid_0 = (fb_if.dispatch_count >= 2'd1);
-    assign dispatch_uop_0   = fb_if.dispatch_bundle.lane0;
+    // Ready-table dispatch write ports — driven by the IQ (accepted lanes only)
+    logic     iq_rt_we_0,       iq_rt_we_1;
+    logic     iq_rt_has_dest_0, iq_rt_has_dest_1;
+    phys_reg_t iq_rt_pdst_0,    iq_rt_pdst_1;
 
-    // Lane 1 is only valid when dispatch_count == 2.
-    assign dispatch_valid_1 = (fb_if.dispatch_count == 2'd2);
-    assign dispatch_uop_1   = fb_if.dispatch_bundle.lane1;
+    uiq u_uiq (
+        .clk_i                    (fb_if.clk_i),
+        .rst_ni                   (fb_if.rst_ni),
 
-    // todo - tyson
-    assign fb_if.dispatch_accept_count = '0;
+        // Dispatch from frontend
+        .dispatch_count_i         (fb_if.dispatch_count),
+        .dispatch_bundle_i        (fb_if.dispatch_bundle),
+        .dispatch_accept_count_o  (fb_if.dispatch_accept_count),
+
+        // PRF read data and ready bits for the two dispatch lanes
+        .prf_src1_val_0_i         (prf_rdata_0),
+        .prf_src1_rdy_0_i         (rt_rready_0),
+        .prf_src2_val_0_i         (prf_rdata_1),
+        .prf_src2_rdy_0_i         (rt_rready_1),
+        .prf_src1_val_1_i         (prf_rdata_2),
+        .prf_src1_rdy_1_i         (rt_rready_2),
+        .prf_src2_val_1_i         (prf_rdata_3),
+        .prf_src2_rdy_1_i         (rt_rready_3),
+
+        // CDB wakeup
+        .completion_valid_0_i     (cdb_valid_0),
+        .completion_0_i           (cdb_result_0),
+        .completion_valid_1_i     (cdb_valid_1),
+        .completion_1_i           (cdb_result_1),
+
+        // Branch resolution
+        .branch_resolve_valid_i   (fb_if.branch_resolve_valid),
+        .branch_mispredict_i      (fb_if.branch_mispredict),
+        .branch_result_tag_i      (fb_if.branch_result_tag),
+
+        // ROB head
+        .rob_head_tag_i           (fb_if.rob_head_tag),
+
+        // Functional unit handshakes — TODO: connect to FUs
+        .issue_alu0_ready_i       ('0),
+        .issue_alu1_ready_i       ('0),
+        .issue_alu2_ready_i       ('0),
+        .issue_mem_ready_i        ('0),
+        .issue_branch_ready_i     (br_issue_ready),
+        .issue_csr_ready_i        ('0),
+
+        .issue_alu0_valid_o       (/* TODO */),
+        .issue_alu0_o             (/* TODO */),
+        .issue_alu1_valid_o       (/* TODO */),
+        .issue_alu1_o             (/* TODO */),
+        .issue_alu2_valid_o       (/* TODO */),
+        .issue_alu2_o             (/* TODO */),
+        .issue_mem_valid_o        (/* TODO */),
+        .issue_mem_o              (/* TODO */),
+        .issue_branch_valid_o     (br_issue_valid),
+        .issue_branch_o           (br_issue_uop),
+        .issue_csr_valid_o        (/* TODO */),
+        .issue_csr_o              (/* TODO */),
+
+        // Ready-table dispatch write ports
+        .rt_dispatch_we_0_o       (iq_rt_we_0),
+        .rt_dispatch_has_dest_0_o (iq_rt_has_dest_0),
+        .rt_dispatch_pdst_0_o     (iq_rt_pdst_0),
+        .rt_dispatch_we_1_o       (iq_rt_we_1),
+        .rt_dispatch_has_dest_1_o (iq_rt_has_dest_1),
+        .rt_dispatch_pdst_1_o     (iq_rt_pdst_1)
+    );
 
 
     // =========================================================================
@@ -47,19 +110,6 @@ module backend_top
     rob_tag_t        br_result_tag;
     logic [XLEN-1:0] br_result_pc;
 
-    // TODO(issue-queue team): connect these to the IQ branch issue port.
-    logic            br_issue_valid   = 1'b0;      // stub
-    logic [XLEN-1:0] br_rs1_data      = '0;        // stub
-    logic [XLEN-1:0] br_rs2_data      = '0;        // stub
-    branch_op_e      br_branch_op     = BR_NONE;   // stub
-    logic [XLEN-1:0] br_pc            = '0;        // stub
-    logic [XLEN-1:0] br_immediate     = '0;        // stub
-    logic [XLEN-1:0] br_predicted_npc = '0;        // stub
-    rob_tag_t        br_rob_tag        = '0;        // stub
-    phys_reg_t       br_pdst           = '0;        // stub
-    logic            br_has_dest       = 1'b0;      // stub
-    logic            br_under_branch   = 1'b0;      // stub
-
     // completion_arb -> branch_resolution back-pressure
     logic br_completion_ready;
 
@@ -67,25 +117,30 @@ module backend_top
     logic            br_completion_valid;
     execution_result_t br_completion_result;
 
+    // IQ -> branch unit handshake
+    logic          br_issue_valid;
+    logic          br_issue_ready;
+    uiq_pkg::uiq_issue_t br_issue_uop;
+
     branch_resolution u_branch_resolution (
         .clk_i                    (fb_if.clk_i),
         .rst_ni                   (fb_if.rst_ni),
 
         // Issue queue -> branch unit
         .issue_valid_i            (br_issue_valid),
-        .issue_ready_o            (/* TODO: wire to IQ */),
+        .issue_ready_o            (br_issue_ready),
 
-        .rs1_data_i               (br_rs1_data),
-        .rs2_data_i               (br_rs2_data),
-        .branch_op_i              (br_branch_op),
-        .pc_i                     (br_pc),
-        .immediate_i              (br_immediate),
-        .predicted_next_pc_i      (br_predicted_npc),
+        .rs1_data_i               (br_issue_uop.src1_value),
+        .rs2_data_i               (br_issue_uop.src2_value),
+        .branch_op_i              (br_issue_uop.uop.decoded.branch_op),
+        .pc_i                     (br_issue_uop.uop.decoded.pc),
+        .immediate_i              (br_issue_uop.uop.decoded.immediate),
+        .predicted_next_pc_i      (br_issue_uop.uop.decoded.predicted_next_pc),
 
-        .rob_tag_i                (br_rob_tag),
-        .pdst_i                   (br_pdst),
-        .has_destination_i        (br_has_dest),
-        .under_unresolved_branch_i(br_under_branch),
+        .rob_tag_i                (br_issue_uop.uop.rob_tag),
+        .pdst_i                   (br_issue_uop.uop.pdst),
+        .has_destination_i        (br_issue_uop.uop.has_destination),
+        .under_unresolved_branch_i(br_issue_uop.uop.under_unresolved_branch),
 
         // Backend flush bus
         .flush_valid_o            (flush_valid),
@@ -114,7 +169,7 @@ module backend_top
     // =========================================================================
     // ALU completion stubs
     //
-    // TODO(ALU team): replace these stubs with real execution-unit outputs.
+    // TODO: replace these stubs with real execution-unit outputs.
     // Each ALU holds its result in a register until completion_arb accepts it
     // (alu0_ready_o / alu1_ready_o go high).
     // =========================================================================
@@ -126,6 +181,10 @@ module backend_top
     logic            alu1_valid   = 1'b0;
     execution_result_t alu1_result = '0;
     logic            alu1_ready;
+
+    logic            alu2_valid   = 1'b0;
+    execution_result_t alu2_result = '0;
+    logic            alu2_ready;
 
 
     // =========================================================================
@@ -143,11 +202,8 @@ module backend_top
     // Completion Arbiter
     // =========================================================================
 
-    // Outputs that fan to fb_if AND (TODO) to the Issue Queue for CDB capture.
-    logic              cdb_valid_0;
-    execution_result_t cdb_result_0;
-    logic              cdb_valid_1;
-    execution_result_t cdb_result_1;
+    // cdb_valid_0/1 and cdb_result_0/1 declared at the top of the module
+    // (before the IQ instantiation that also uses them).
 
     // PRF write ports (driven from arbiter)
     logic              prf_we_0,    prf_we_1;
@@ -171,6 +227,11 @@ module backend_top
         .alu1_valid_i             (alu1_valid),
         .alu1_ready_o             (alu1_ready),
         .alu1_result_i            (alu1_result),
+
+        // ALU 2
+        .alu2_valid_i             (alu2_valid),
+        .alu2_ready_o             (alu2_ready),
+        .alu2_result_i            (alu2_result),
 
         // Branch/Jump
         .br_valid_i               (br_completion_valid),
@@ -210,23 +271,19 @@ module backend_top
     assign fb_if.completion_0       = cdb_result_0;
     assign fb_if.completion_valid_1 = cdb_valid_1;
     assign fb_if.completion_1       = cdb_result_1;
-
-    // CDB -> Issue Queue forwarding
-    // TODO(issue-queue team): connect cdb_valid_0/1 and cdb_result_0/1 to the
-    // IQ so waiting entries can wake up and capture values in the same cycle.
+    // CDB -> IQ wakeup is wired directly in the u_uiq instantiation above.
 
 
     // =========================================================================
     // Physical Register File
     // =========================================================================
 
-    // PRF read ports 0-1: source operands for ALU dispatch
-    // PRF read ports 2-3: source operands for branch/LSU dispatch
-    // TODO(issue-queue team): connect raddr_* to IQ read-port requests.
-    phys_reg_t prf_raddr_0 = '0;  // stub
-    phys_reg_t prf_raddr_1 = '0;  // stub
-    phys_reg_t prf_raddr_2 = '0;  // stub
-    phys_reg_t prf_raddr_3 = '0;  // stub
+    // PRF read ports — source operands for the two dispatch lanes
+    phys_reg_t prf_raddr_0, prf_raddr_1, prf_raddr_2, prf_raddr_3;
+    assign prf_raddr_0 = fb_if.dispatch_bundle.lane0.psrc1;
+    assign prf_raddr_1 = fb_if.dispatch_bundle.lane0.psrc2;
+    assign prf_raddr_2 = fb_if.dispatch_bundle.lane1.psrc1;
+    assign prf_raddr_3 = fb_if.dispatch_bundle.lane1.psrc2;
 
     logic [XLEN-1:0] prf_rdata_0, prf_rdata_1, prf_rdata_2, prf_rdata_3;
 
@@ -260,12 +317,12 @@ module backend_top
     // Ready Table
     // =========================================================================
 
-    // Query ports 0-3: used by the Issue Queue to check operand readiness.
-    // TODO(issue-queue team): connect raddr_* to IQ query ports.
-    phys_reg_t rt_raddr_0 = '0;  // stub
-    phys_reg_t rt_raddr_1 = '0;  // stub
-    phys_reg_t rt_raddr_2 = '0;  // stub
-    phys_reg_t rt_raddr_3 = '0;  // stub
+    // Ready-table query addresses — same psrc addresses as the PRF reads
+    phys_reg_t rt_raddr_0, rt_raddr_1, rt_raddr_2, rt_raddr_3;
+    assign rt_raddr_0 = fb_if.dispatch_bundle.lane0.psrc1;
+    assign rt_raddr_1 = fb_if.dispatch_bundle.lane0.psrc2;
+    assign rt_raddr_2 = fb_if.dispatch_bundle.lane1.psrc1;
+    assign rt_raddr_3 = fb_if.dispatch_bundle.lane1.psrc2;
 
     logic rt_rready_0, rt_rready_1, rt_rready_2, rt_rready_3;
     logic [PHYS_REG_COUNT-1:0] rt_ready_vec;
@@ -274,14 +331,14 @@ module backend_top
         .clk_i                (fb_if.clk_i),
         .rst_ni               (fb_if.rst_ni),
 
-        // Dispatch: mark destination registers not-ready
-        .dispatch_valid_0_i   (dispatch_valid_0),
-        .has_dest_0_i         (dispatch_uop_0.has_destination),
-        .pdst_0_i             (dispatch_uop_0.pdst),
+        // Dispatch: IQ drives these — only accepted lanes clear ready bits
+        .dispatch_valid_0_i   (iq_rt_we_0),
+        .has_dest_0_i         (iq_rt_has_dest_0),
+        .pdst_0_i             (iq_rt_pdst_0),
 
-        .dispatch_valid_1_i   (dispatch_valid_1),
-        .has_dest_1_i         (dispatch_uop_1.has_destination),
-        .pdst_1_i             (dispatch_uop_1.pdst),
+        .dispatch_valid_1_i   (iq_rt_we_1),
+        .has_dest_1_i         (iq_rt_has_dest_1),
+        .pdst_1_i             (iq_rt_pdst_1),
 
         // Writeback: mark destination registers ready
         .wb_valid_0_i         (rt_wb_valid_0),
@@ -306,8 +363,6 @@ module backend_top
 
         .ready_table_comb_o   (rt_ready_vec)
     );
-
-    // TODO(issue-queue team): expose rt_rready_*, rt_ready_vec to IQ.
 
 
     // =========================================================================

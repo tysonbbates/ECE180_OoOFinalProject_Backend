@@ -57,7 +57,16 @@ module uiq
     output logic              issue_branch_valid_o,
     output uiq_issue_t        issue_branch_o,
     output logic              issue_csr_valid_o,
-    output uiq_issue_t        issue_csr_o
+    output uiq_issue_t        issue_csr_o,
+
+    // Ready-table dispatch write ports — driven from what the IQ actually accepted
+    output logic              rt_dispatch_we_0_o,
+    output logic              rt_dispatch_has_dest_0_o,
+    output phys_reg_t         rt_dispatch_pdst_0_o,
+
+    output logic              rt_dispatch_we_1_o,
+    output logic              rt_dispatch_has_dest_1_o,
+    output phys_reg_t         rt_dispatch_pdst_1_o
 );
  
     // -------------------------------------------------------------------------
@@ -197,6 +206,17 @@ module uiq
         end
     end
  
+    // -------------------------------------------------------------------------
+    // Ready-table dispatch write ports
+    // Only pulse for lanes that were actually accepted by the IQ this cycle.
+    assign rt_dispatch_we_0_o       = (dispatch_accept_count_o >= 2'd1);
+    assign rt_dispatch_has_dest_0_o = dispatch_bundle_i.lane0.has_destination;
+    assign rt_dispatch_pdst_0_o     = dispatch_bundle_i.lane0.pdst;
+
+    assign rt_dispatch_we_1_o       = (dispatch_accept_count_o == 2'd2);
+    assign rt_dispatch_has_dest_1_o = dispatch_bundle_i.lane1.has_destination;
+    assign rt_dispatch_pdst_1_o     = dispatch_bundle_i.lane1.pdst;
+
     // -------------------------------------------------------------------------
     // Stage 1: wakeup queued entries and entries being dispatched
     logic lane1_dep_src1, lane1_dep_src2;

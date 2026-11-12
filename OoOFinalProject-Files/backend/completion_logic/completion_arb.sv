@@ -1,10 +1,10 @@
 // Dynamic Completion Arbiter
 //
-// Pure combinational priority arbiter.  Accepts results from up to four
+// Pure combinational priority arbiter.  Accepts results from up to five
 // functional units and routes them to the two completion channels consumed
 // by the Frontend ROB, the Physical Register File, and the Ready Table.
 //
-// Priority (highest → lowest):  LSU > Branch > ALU 0 > ALU 1
+// Priority (highest → lowest):  LSU > Branch > ALU 0 > ALU 1 > ALU 2
 //
 // Mispredict gating
 // -----------------
@@ -36,6 +36,11 @@ module completion_arb
     input  logic              alu1_valid_i,
     output logic              alu1_ready_o,
     input  execution_result_t alu1_result_i,
+
+    // ── Producer: ALU 2 ──────────────────────────────────────────────────────
+    input  logic              alu2_valid_i,
+    output logic              alu2_ready_o,
+    input  execution_result_t alu2_result_i,
 
     // ── Producer: Branch / Jump ──────────────────────────────────────────────
     input  logic              br_valid_i,
@@ -86,17 +91,18 @@ module completion_arb
     // _branch == 0) are never squashed and always pass through.
     // =========================================================================
 
-    logic eff_lsu, eff_br, eff_alu0, eff_alu1;
+    logic eff_lsu, eff_br, eff_alu0, eff_alu1, eff_alu2;
 
     assign eff_lsu  = lsu_valid_i  && !(branch_mispredict_i && lsu_result_i.under_unresolved_branch);
     assign eff_br   = br_valid_i   && !(branch_mispredict_i && br_result_i.under_unresolved_branch);
     assign eff_alu0 = alu0_valid_i && !(branch_mispredict_i && alu0_result_i.under_unresolved_branch);
     assign eff_alu1 = alu1_valid_i && !(branch_mispredict_i && alu1_result_i.under_unresolved_branch);
+    assign eff_alu2 = alu2_valid_i && !(branch_mispredict_i && alu2_result_i.under_unresolved_branch);
 
     // =========================================================================
     // Step 2 — Two-pass priority encoder
     //
-    // Priority: LSU (0) > Branch (1) > ALU 0 (2) > ALU 1 (3)
+    // Priority: LSU (0) > Branch (1) > ALU 0 (2) > ALU 1 (3) > ALU 2 (4)
     //
     // chan0_X: source X wins channel 0
     // chan1_X: source X wins channel 1
@@ -107,20 +113,22 @@ module completion_arb
     // =========================================================================
 
     // Channel 0 selects (mutually exclusive, one-hot or all-zero)
-    logic chan0_lsu, chan0_br, chan0_alu0, chan0_alu1;
+    logic chan0_lsu, chan0_br, chan0_alu0, chan0_alu1, chan0_alu2;
 
     assign chan0_lsu  = eff_lsu;
     assign chan0_br   = eff_br   && !eff_lsu;
     assign chan0_alu0 = eff_alu0 && !eff_lsu && !eff_br;
     assign chan0_alu1 = eff_alu1 && !eff_lsu && !eff_br && !eff_alu0;
+    assign chan0_alu2 = eff_alu2 && !eff_lsu && !eff_br && !eff_alu0 && !eff_alu1;
 
     // Channel 1 selects (mutually exclusive, one-hot or all-zero)
     // LSU is highest priority and can never be the second result.
-    logic chan1_br, chan1_alu0, chan1_alu1;
+    logic chan1_br, chan1_alu0, chan1_alu1, chan1_alu2;
 
     assign chan1_br   = eff_br   && chan0_lsu;
     assign chan1_alu0 = eff_alu0 && (chan0_lsu || chan0_br) && !eff_br;
     assign chan1_alu1 = eff_alu1 && (chan0_lsu || chan0_br || chan0_alu0) && !eff_br && !eff_alu0;
+    assign chan1_alu2 = eff_alu2 && (chan0_lsu || chan0_br || chan0_alu0 || chan0_alu1) && !eff_br && !eff_alu0 && !eff_alu1;
 
     // =========================================================================
     // Step 3 — Ready (backpressure) signals
@@ -130,26 +138,28 @@ module completion_arb
     // hold their result and retry next cycle.
     //
     // Note: a source that is valid but gated by mispredict gets ready = 0.
-    // The FU will clear its result register on the same cycle via squash_i;
-    // the backpressure from ready = 0 is harmless.
+    // The FU discards its result register on the same cycle via the global
+    // flush/mispredict signal; the backpressure from ready = 0 is harmless.
     // =========================================================================
 
     assign lsu_ready_o  = chan0_lsu;                   // LSU can only win channel 0
     assign br_ready_o   = chan0_br   || chan1_br;
     assign alu0_ready_o = chan0_alu0 || chan1_alu0;
     assign alu1_ready_o = chan0_alu1 || chan1_alu1;
+    assign alu2_ready_o = chan0_alu2 || chan1_alu2;
 
     // =========================================================================
     // Step 4 — Channel 0 output mux
     // =========================================================================
 
-    assign completion_valid_0_o = chan0_lsu || chan0_br || chan0_alu0 || chan0_alu1;
+    assign completion_valid_0_o = chan0_lsu || chan0_br || chan0_alu0 || chan0_alu1 || chan0_alu2;
 
     always_comb begin
         if      (chan0_lsu)  completion_0_o = lsu_result_i;
         else if (chan0_br)   completion_0_o = br_result_i;
         else if (chan0_alu0) completion_0_o = alu0_result_i;
         else if (chan0_alu1) completion_0_o = alu1_result_i;
+        else if (chan0_alu2) completion_0_o = alu2_result_i;
         else                 completion_0_o = '0;
     end
 
@@ -157,12 +167,13 @@ module completion_arb
     // Step 5 — Channel 1 output mux
     // =========================================================================
 
-    assign completion_valid_1_o = chan1_br || chan1_alu0 || chan1_alu1;
+    assign completion_valid_1_o = chan1_br || chan1_alu0 || chan1_alu1 || chan1_alu2;
 
     always_comb begin
         if      (chan1_br)   completion_1_o = br_result_i;
         else if (chan1_alu0) completion_1_o = alu0_result_i;
         else if (chan1_alu1) completion_1_o = alu1_result_i;
+        else if (chan1_alu2) completion_1_o = alu2_result_i;
         else                 completion_1_o = '0;
     end
 
