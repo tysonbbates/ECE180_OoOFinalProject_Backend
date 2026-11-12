@@ -23,7 +23,7 @@ module branch_resolution
     input logic under_unresolved_branch_i,
 
     // Cancellation by an OLDER recovery event
-    input logic squash_i,
+    input logic squash_i, //needed? or is flush enough 
 
     // To backend recovery control
     output logic flush_valid_o, //for issue queue and ROB to flush younger instructions
@@ -39,7 +39,7 @@ module branch_resolution
     logic [XLEN-1:0] actual_next_pc;
     logic [XLEN-1:0] link_value;
 
-    branch_execution_unit branch_exec (
+    branch_execution_unit branch_exec ( // Branch execution unit
         .rs1_data_i(rs1_data_i),
         .rs2_data_i(rs2_data_i),
         .branch_op_i(branch_op_i),
@@ -66,13 +66,13 @@ module branch_resolution
     logic issue_fire;
 
     // Accept only when storage is available
-    assign issue_ready_o =
+    assign issue_ready_o = // Accept only when storage is available
         fb_if.rst_ni &&
         !resolve_valid_q &&
         !completion_pending_q &&
         !squash_i;
 
-    assign issue_fire = issue_valid_i && issue_ready_o;
+    assign issue_fire = issue_valid_i && issue_ready_o; //handshake
 
     // Build the completion record
     always_comb begin
@@ -105,7 +105,7 @@ module branch_resolution
             completion_pending_q <= 1'b0;
             completion_q <= '0;
 
-        end else if (squash_i) begin
+        end else if (squash_i) begin //remove? determine if situation where squash is needed happens
 
             resolve_valid_q <= 1'b0;
             completion_pending_q <= 1'b0;
@@ -125,14 +125,14 @@ module branch_resolution
 
                 resolve_valid_q <= 1'b1;
 
-                mispredict_q <=
+                mispredict_q <= // Determine if the branch was mispredicted
                     (actual_next_pc !=
                      predicted_next_pc_i);
 
-                resolved_tag_q <= rob_tag_i;
-                resolved_pc_q <= actual_next_pc;
+                resolved_tag_q <= rob_tag_i;       // Store the tag of the resolved branch
+                resolved_pc_q <= actual_next_pc; // Store the actual next PC for potential recovery
 
-                completion_q <= new_completion;
+                completion_q <= new_completion; // Store the completion information for the resolved branch
                 completion_pending_q <= 1'b1;
 
             end
@@ -140,23 +140,23 @@ module branch_resolution
     end
 
     // DIRECT CONNECTION TO FRONTEND INTERFACE
-    assign fb_if.branch_resolve_valid =
+    assign fb_if.branch_resolve_valid = // Notify frontend of branch resolution
         resolve_valid_q && !squash_i;
 
-    assign fb_if.branch_mispredict =
+    assign fb_if.branch_mispredict = // Notify frontend of branch misprediction
         resolve_valid_q && mispredict_q && !squash_i;
 
-    assign fb_if.branch_result_tag = resolved_tag_q;
-    assign fb_if.branch_result_pc = resolved_pc_q;
+    assign fb_if.branch_result_tag = resolved_tag_q; // Provide the tag of the resolved branch to the frontend
+    assign fb_if.branch_result_pc = resolved_pc_q; // Provide the actual next PC for potential recovery to the frontend
 
     // Notify backend to flush younger instructions
-    assign flush_valid_o =
+    assign flush_valid_o = // Notify backend to flush younger instructions
         resolve_valid_q && mispredict_q && !squash_i;
 
-    assign flush_tag_o = resolved_tag_q;
+    assign flush_tag_o = resolved_tag_q; // Provide the tag of the mispredicted branch for backend flush
 
-    // Send completion to backend arbiter
-    assign completion_valid_o =
+    // Send to completion logic unit
+    assign completion_valid_o = 
         completion_pending_q && !squash_i;
 
     assign completion_o = completion_q;
