@@ -21,12 +21,12 @@ module ready_table
     input  phys_reg_t pdst_1_i,
 
     // writeback: set ready bit to 1
-    // Execution unit channel
+    // channel 0
     input  logic      wb_valid_0_i,
     input  phys_reg_t wb_pdst_0_i,
     input  logic      wb_under_branch_0_i,
 
-    // Memory channel
+    // channel 1
     input  logic      wb_valid_1_i,
     input  phys_reg_t wb_pdst_1_i,
     input  logic      wb_under_branch_1_i,

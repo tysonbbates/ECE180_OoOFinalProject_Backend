@@ -2,8 +2,9 @@ module branch_resolution
     import rv32_ooo_pkg::*;
 
 (
-    // Shared frontend/backend interface
-    frontend_backend_if.backend fb_if,
+    // Clock and reset (passed explicitly so this module no longer owns fb_if)
+    input  logic clk_i,
+    input  logic rst_ni,
 
     // From issue queue
     input  logic issue_valid_i,
@@ -22,12 +23,15 @@ module branch_resolution
     input logic has_destination_i,
     input logic under_unresolved_branch_i,
 
-    // Cancellation by an OLDER recovery event
-    input logic squash_i,
-
     // To backend recovery control
     output logic flush_valid_o, //for issue queue and ROB to flush younger instructions
     output rob_tag_t flush_tag_o, // tag of the mispredicted branch
+
+    // Branch resolution outputs - driven into fb_if by backend_top
+    output logic            branch_resolve_valid_o,
+    output logic            branch_mispredict_o,
+    output rob_tag_t        branch_result_tag_o,
+    output logic [XLEN-1:0] branch_result_pc_o,
 
     // To backend completion arbiter
     output logic completion_valid_o, //completion logic valid
@@ -67,10 +71,9 @@ module branch_resolution
 
     // Accept only when storage is available
     assign issue_ready_o =
-        fb_if.rst_ni &&
+        rst_ni &&
         !resolve_valid_q &&
-        !completion_pending_q &&
-        !squash_i;
+        !completion_pending_q;
 
     assign issue_fire = issue_valid_i && issue_ready_o;
 
@@ -93,10 +96,10 @@ module branch_resolution
     end
 
     // Register branch resolution and completion
-    always_ff @(posedge fb_if.clk_i or
-                negedge fb_if.rst_ni) begin
+    always_ff @(posedge clk_i or
+                negedge rst_ni) begin
 
-        if (!fb_if.rst_ni) begin
+        if (!rst_ni) begin
             resolve_valid_q <= 1'b0;
             mispredict_q <= 1'b0;
             resolved_tag_q <= '0;
@@ -104,11 +107,6 @@ module branch_resolution
 
             completion_pending_q <= 1'b0;
             completion_q <= '0;
-
-        end else if (squash_i) begin
-
-            resolve_valid_q <= 1'b0;
-            completion_pending_q <= 1'b0;
 
         end else begin
 
@@ -139,25 +137,21 @@ module branch_resolution
         end
     end
 
-    // DIRECT CONNECTION TO FRONTEND INTERFACE
-    assign fb_if.branch_resolve_valid =
-        resolve_valid_q && !squash_i;
+    // Branch resolution outputs - driven into fb_if by backend_top
+    assign branch_resolve_valid_o = resolve_valid_q;
 
-    assign fb_if.branch_mispredict =
-        resolve_valid_q && mispredict_q && !squash_i;
+    assign branch_mispredict_o = resolve_valid_q && mispredict_q;
 
-    assign fb_if.branch_result_tag = resolved_tag_q;
-    assign fb_if.branch_result_pc = resolved_pc_q;
+    assign branch_result_tag_o = resolved_tag_q;
+    assign branch_result_pc_o  = resolved_pc_q;
 
     // Notify backend to flush younger instructions
-    assign flush_valid_o =
-        resolve_valid_q && mispredict_q && !squash_i;
+    assign flush_valid_o = resolve_valid_q && mispredict_q;
 
     assign flush_tag_o = resolved_tag_q;
 
     // Send completion to backend arbiter
-    assign completion_valid_o =
-        completion_pending_q && !squash_i;
+    assign completion_valid_o = completion_pending_q;
 
     assign completion_o = completion_q;
 
