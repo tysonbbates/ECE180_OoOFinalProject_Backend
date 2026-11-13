@@ -12,6 +12,15 @@ module backend_top
     backend_memory_if.backend    mem_if
 );
 
+    // ALU issue queue connections
+    logic alu0_issue_valid, alu0_issue_ready;
+    logic alu1_issue_valid, alu1_issue_ready;
+    logic alu2_issue_valid, alu2_issue_ready;
+
+    uiq_pkg::uiq_issue_t alu0_issue;
+    uiq_pkg::uiq_issue_t alu1_issue;
+    uiq_pkg::uiq_issue_t alu2_issue;
+
     // =========================================================================
     // Issue Queue
     // =========================================================================
@@ -28,82 +37,81 @@ module backend_top
     logic     iq_rt_has_dest_0, iq_rt_has_dest_1;
     phys_reg_t iq_rt_pdst_0,    iq_rt_pdst_1;
 
-    // Functional Unit inputs / UIQ outputs
-    // of type uiq_issue_t which includes uop, src1_value, src2_value
-    uiq_issue_t alu0_data_i;
-    uiq_issue_t alu1_data_i;
-    uiq_issue_t alu2_data_i;
+    // LSU issue-queue output (LSU request path still needs integration)
+    logic lsu_issue_valid;
     uiq_issue_t lsu_data_i;
+
+    // Branch issue-queue output
+    logic br_issue_valid;
+    logic br_issue_ready;
     uiq_issue_t branch_unit_data_i;
 
-uiq u_uiq (
-    // INPUTS
-        .clk_i                (fb_if.clk_i),
-        .rst_ni               (fb_if.rst_ni),
+    uiq u_uiq (
+        .clk_i                     (fb_if.clk_i),
+        .rst_ni                    (fb_if.rst_ni),
 
-        // Dispatch
-        .dispatch_count_i     (fb_if.dispatch_count),
-        .dispatch_bundle_i    (fb_if.dispatch_bundle),
+        // Frontend dispatch
+        .dispatch_count_i         (fb_if.dispatch_count),
+        .dispatch_bundle_i        (fb_if.dispatch_bundle),
+        .dispatch_accept_count_o  (fb_if.dispatch_accept_count),
 
-        //PRF
-        .prf_src1_val_0_i           ,
-        .prf_src1_rdy_0_i           ,
-        .prf_src2_val_0_i           ,
-        .prf_src2_rdy_0_i           ,
-        .prf_src1_val_1_i           ,
-        .prf_src1_rdy_1_i           ,
-        .prf_src2_val_1_i           ,
-        .prf_src2_rdy_1_i           ,
+        // Physical register file values and ready bits
+        .prf_src1_val_0_i         (prf_rdata_0),
+        .prf_src1_rdy_0_i         (rt_rready_0),
+        .prf_src2_val_0_i         (prf_rdata_1),
+        .prf_src2_rdy_0_i         (rt_rready_1),
+        .prf_src1_val_1_i         (prf_rdata_2),
+        .prf_src1_rdy_1_i         (rt_rready_2),
+        .prf_src2_val_1_i         (prf_rdata_3),
+        .prf_src2_rdy_1_i         (rt_rready_3),
 
-        // Completion Bus
-        .completion_valid_0_i (cdb_valid_0),
-        .completion_0_i       (cdb_result_0),
-        .completion_valid_1_i (cdb_valid_1),
-        .completion_1_i       (cdb_result_1),
+        // Completion bus / wakeup
+        .completion_valid_0_i     (cdb_valid_0),
+        .completion_0_i           (cdb_result_0),
+        .completion_valid_1_i     (cdb_valid_1),
+        .completion_1_i           (cdb_result_1),
 
-        // Branch Resolution
-        .branch_resolve_valid_i(fb_if.branch_resolve_valid),
-        .branch_mispredict_i   (fb_if.branch_mispredict),
-        .branch_result_tag_i   (fb_if.branch_result_tag),
-        .rob_head_tag_i        (fb_if.rob_head_tag),
+        // Branch resolution and ROB head
+        .branch_resolve_valid_i   (fb_if.branch_resolve_valid),
+        .branch_mispredict_i      (fb_if.branch_mispredict),
+        .branch_result_tag_i      (fb_if.branch_result_tag),
+        .rob_head_tag_i           (fb_if.rob_head_tag),
 
-        // Functional Units
-        .issue_alu0_ready_i      (alu0_ready),
-        .issue_alu1_ready_i      (alu1_ready),
-        .issue_alu2_ready_i      (alu2_ready),
-        .issue_mem_ready_i       (lsu_ready),
-        .issue_branch_ready_i    (br_issue_ready),
-        .issue_csr_ready_i       (1'b1),// TODO Milo add CSR UNIT and connect
+        // ALU ready handshakes
+        .issue_alu0_ready_i       (alu0_issue_ready),
+        .issue_alu1_ready_i       (alu1_issue_ready),
+        .issue_alu2_ready_i       (alu2_issue_ready),
 
-    // OUTPUTS
-        // Dispatch
-        .dispatch_accept_count_o (fb_if.dispatch_accept_count),
+        // Not connected yet: LSU issue readiness is NOT LSU completion readiness.
+        // Tie unimplemented units low to prevent dropping instructions.
+        .issue_mem_ready_i        (1'b0),
+        .issue_branch_ready_i     (br_issue_ready),
+        .issue_csr_ready_i        (1'b0),
 
-        // Functional Units
-        .issue_alu0_valid_o      (alu0_valid),
-        .issue_alu0_o            (alu0_data_i),
-        .issue_alu1_valid_o      (alu1_valid),
-        .issue_alu1_o            (alu1_data_i),
-        .issue_alu2_valid_o      (alu2_valid),
-        .issue_alu2_o            (alu2_data_i),
-        .issue_mem_valid_o       (mem_valid), //Maybe the UIQ outputs should come through the LSU
-        .issue_mem_o             (mem_data_i), //Maybe these UIQ outputs should come through the LSU
-        .issue_branch_valid_o    (br_issue_valid),
-        .issue_branch_o          (branch_unit_data_i),
+        // ALU issue outputs
+        .issue_alu0_valid_o       (alu0_issue_valid),
+        .issue_alu0_o             (alu0_issue),
+        .issue_alu1_valid_o       (alu1_issue_valid),
+        .issue_alu1_o             (alu1_issue),
+        .issue_alu2_valid_o       (alu2_issue_valid),
+        .issue_alu2_o             (alu2_issue),
 
-        //Ready Table
-        .rt_dispatch_we_0_o      //ADD,
-        .rt_dispatch_has_dest_0_o //ADD,
-        .rt_dispatch_pdst_0_o //ADD,
+        // Other execution-unit issue outputs
+        .issue_mem_valid_o        (lsu_issue_valid),
+        .issue_mem_o              (lsu_data_i),
+        .issue_branch_valid_o     (br_issue_valid),
+        .issue_branch_o           (branch_unit_data_i),
+        .issue_csr_valid_o        (),
+        .issue_csr_o              (),
 
-        .rt_dispatch_we_1_o //ADD,
-        .rt_dispatch_has_dest_1_o //ADD,
-        .rt_dispatch_pdst_1_o//ADD
+        // Ready-table dispatch writes (accepted lanes only)
+        .rt_dispatch_we_0_o       (iq_rt_we_0),
+        .rt_dispatch_has_dest_0_o (iq_rt_has_dest_0),
+        .rt_dispatch_pdst_0_o     (iq_rt_pdst_0),
+        .rt_dispatch_we_1_o       (iq_rt_we_1),
+        .rt_dispatch_has_dest_1_o (iq_rt_has_dest_1),
+        .rt_dispatch_pdst_1_o     (iq_rt_pdst_1)
     );
-
-
-
-        //
 
 
     // =========================================================================
@@ -132,10 +140,7 @@ uiq u_uiq (
     logic            br_completion_valid;
     execution_result_t br_completion_result;
 
-    // IQ -> branch unit handshake
-    logic          br_issue_valid;
-    logic          br_issue_ready;
-    uiq_issue_t    branch_unit_data_i;
+    // IQ -> branch unit handshake is declared above, beside the UIQ.
 
     branch_resolution u_branch_resolution (
         .clk_i                    (fb_if.clk_i),
@@ -182,24 +187,119 @@ uiq u_uiq (
 
 
     // =========================================================================
-    // ALU completion stubs
+    // ALU 
     //
-    // TODO: replace these stubs with real execution-unit outputs.
-    // Each ALU holds its result in a register until completion_arb accepts it
-    // (alu0_ready_o / alu1_ready_o go high).
     // =========================================================================
 
-    logic            alu0_valid   = 1'b0;
-    execution_result_t alu0_result = '0;
-    logic            alu0_ready;
+    logic alu0_valid, alu0_ready;
+    logic alu1_valid, alu1_ready;
+    logic alu2_valid, alu2_ready;
 
-    logic            alu1_valid   = 1'b0;
-    execution_result_t alu1_result = '0;
-    logic            alu1_ready;
+    execution_result_t alu0_result;
+    execution_result_t alu1_result;
+    execution_result_t alu2_result;
 
-    logic            alu2_valid   = 1'b0;
-    execution_result_t alu2_result = '0;
-    logic            alu2_ready;
+    //alu 0
+
+    alu_implementation u_alu0 (
+        .clk_i(fb_if.clk_i),
+        .rst_ni(fb_if.rst_ni),
+
+        .issue_valid_i(alu0_issue_valid),
+        .issue_ready_o(alu0_issue_ready),
+
+        .rs1_data_i(alu0_issue.src1_value),
+        .rs2_data_i(alu0_issue.src2_value),
+
+        .alu_op_i(alu0_issue.uop.decoded.alu_op),
+        .operand_a_sel_i(alu0_issue.uop.decoded.operand_a_sel),
+        .operand_b_sel_i(alu0_issue.uop.decoded.operand_b_sel),
+
+        .pc_i(alu0_issue.uop.decoded.pc),
+        .immediate_i(alu0_issue.uop.decoded.immediate),
+
+        .rob_tag_i(alu0_issue.uop.rob_tag),
+        .pdst_i(alu0_issue.uop.pdst),
+        .has_destination_i(alu0_issue.uop.has_destination),
+        .under_unresolved_branch_i(
+            alu0_issue.uop.under_unresolved_branch
+        ),
+
+        .branch_resolve_valid_i(br_resolve_valid),
+        .flush_valid_i(branch_mispredict),
+
+        .completion_valid_o(alu0_valid),
+        .completion_ready_i(alu0_ready),
+        .completion_o(alu0_result)
+    );
+
+    //alu 1
+
+    alu_implementation u_alu1 (
+        .clk_i(fb_if.clk_i),
+        .rst_ni(fb_if.rst_ni),
+
+        .issue_valid_i(alu1_issue_valid),
+        .issue_ready_o(alu1_issue_ready),
+
+        .rs1_data_i(alu1_issue.src1_value),
+        .rs2_data_i(alu1_issue.src2_value),
+
+        .alu_op_i(alu1_issue.uop.decoded.alu_op),
+        .operand_a_sel_i(alu1_issue.uop.decoded.operand_a_sel),
+        .operand_b_sel_i(alu1_issue.uop.decoded.operand_b_sel),
+
+        .pc_i(alu1_issue.uop.decoded.pc),
+        .immediate_i(alu1_issue.uop.decoded.immediate),
+
+        .rob_tag_i(alu1_issue.uop.rob_tag),
+        .pdst_i(alu1_issue.uop.pdst),
+        .has_destination_i(alu1_issue.uop.has_destination),
+        .under_unresolved_branch_i(
+            alu1_issue.uop.under_unresolved_branch
+        ),
+
+        .branch_resolve_valid_i(br_resolve_valid),
+        .flush_valid_i(branch_mispredict),
+
+        .completion_valid_o(alu1_valid),
+        .completion_ready_i(alu1_ready),
+        .completion_o(alu1_result)
+    );
+
+    //alu 2
+
+    alu_implementation u_alu2 (
+        .clk_i(fb_if.clk_i),
+        .rst_ni(fb_if.rst_ni),
+
+        .issue_valid_i(alu2_issue_valid),
+        .issue_ready_o(alu2_issue_ready),
+
+        .rs1_data_i(alu2_issue.src1_value),
+        .rs2_data_i(alu2_issue.src2_value),
+
+        .alu_op_i(alu2_issue.uop.decoded.alu_op),
+        .operand_a_sel_i(alu2_issue.uop.decoded.operand_a_sel),
+        .operand_b_sel_i(alu2_issue.uop.decoded.operand_b_sel),
+
+        .pc_i(alu2_issue.uop.decoded.pc),
+        .immediate_i(alu2_issue.uop.decoded.immediate),
+
+        .rob_tag_i(alu2_issue.uop.rob_tag),
+        .pdst_i(alu2_issue.uop.pdst),
+        .has_destination_i(alu2_issue.uop.has_destination),
+        .under_unresolved_branch_i(
+            alu2_issue.uop.under_unresolved_branch
+        ),
+
+        .branch_resolve_valid_i(br_resolve_valid),
+        .flush_valid_i(branch_mispredict),
+
+        .completion_valid_o(alu2_valid),
+        .completion_ready_i(alu2_ready),
+        .completion_o(alu2_result)
+    );
 
 
     // =========================================================================

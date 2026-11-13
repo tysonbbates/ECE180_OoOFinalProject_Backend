@@ -125,11 +125,11 @@ module completion_arb
     // LSU is highest priority and can never be the second result.
     logic chan1_br, chan1_alu0, chan1_alu1, chan1_alu2;
 
-    assign chan1_br   = eff_br   && chan0_lsu;
-    assign chan1_alu0 = eff_alu0 && (chan0_lsu || chan0_br) && !eff_br;
-    assign chan1_alu1 = eff_alu1 && (chan0_lsu || chan0_br || chan0_alu0) && !eff_br && !eff_alu0;
-    assign chan1_alu2 = eff_alu2 && (chan0_lsu || chan0_br || chan0_alu0 || chan0_alu1) && !eff_br && !eff_alu0 && !eff_alu1;
-
+    assign chan1_br = eff_br && chan0_lsu;
+    assign chan1_alu0 = eff_alu0 && (chan0_lsu || chan0_br) && !chan1_br;
+    assign chan1_alu1 = eff_alu1 && (chan0_lsu || chan0_br || chan0_alu0) && !(chan1_br || chan1_alu0);
+    assign chan1_alu2 = eff_alu2 && (chan0_lsu || chan0_br || chan0_alu0 || chan0_alu1) && !(chan1_br || chan1_alu0 || chan1_alu1);
+    
     // =========================================================================
     // Step 3 — Ready (backpressure) signals
     //
