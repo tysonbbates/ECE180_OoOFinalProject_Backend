@@ -6,6 +6,7 @@
 // this entire thing is purely combinational - it's wiring
 module backend_top
     import rv32_ooo_pkg::*;
+    import uiq_pkg::*;
 (
     frontend_backend_if.backend  fb_if,
     backend_memory_if.backend    mem_if
@@ -27,68 +28,82 @@ module backend_top
     logic     iq_rt_has_dest_0, iq_rt_has_dest_1;
     phys_reg_t iq_rt_pdst_0,    iq_rt_pdst_1;
 
-    uiq u_uiq (
-        .clk_i                    (fb_if.clk_i),
-        .rst_ni                   (fb_if.rst_ni),
+    // Functional Unit inputs / UIQ outputs
+    // of type uiq_issue_t which includes uop, src1_value, src2_value
+    uiq_issue_t alu0_data_i;
+    uiq_issue_t alu1_data_i;
+    uiq_issue_t alu2_data_i;
+    uiq_issue_t lsu_data_i;
+    uiq_issue_t branch_unit_data_i;
 
-        // Dispatch from frontend
-        .dispatch_count_i         (fb_if.dispatch_count),
-        .dispatch_bundle_i        (fb_if.dispatch_bundle),
-        .dispatch_accept_count_o  (fb_if.dispatch_accept_count),
+uiq u_uiq (
+    // INPUTS
+        .clk_i                (fb_if.clk_i),
+        .rst_ni               (fb_if.rst_ni),
 
-        // PRF read data and ready bits for the two dispatch lanes
-        .prf_src1_val_0_i         (prf_rdata_0),
-        .prf_src1_rdy_0_i         (rt_rready_0),
-        .prf_src2_val_0_i         (prf_rdata_1),
-        .prf_src2_rdy_0_i         (rt_rready_1),
-        .prf_src1_val_1_i         (prf_rdata_2),
-        .prf_src1_rdy_1_i         (rt_rready_2),
-        .prf_src2_val_1_i         (prf_rdata_3),
-        .prf_src2_rdy_1_i         (rt_rready_3),
+        // Dispatch
+        .dispatch_count_i     (fb_if.dispatch_count),
+        .dispatch_bundle_i    (fb_if.dispatch_bundle),
 
-        // CDB wakeup
-        .completion_valid_0_i     (cdb_valid_0),
-        .completion_0_i           (cdb_result_0),
-        .completion_valid_1_i     (cdb_valid_1),
-        .completion_1_i           (cdb_result_1),
+        //PRF
+        .prf_src1_val_0_i           ,
+        .prf_src1_rdy_0_i           ,
+        .prf_src2_val_0_i           ,
+        .prf_src2_rdy_0_i           ,
+        .prf_src1_val_1_i           ,
+        .prf_src1_rdy_1_i           ,
+        .prf_src2_val_1_i           ,
+        .prf_src2_rdy_1_i           ,
 
-        // Branch resolution
-        .branch_resolve_valid_i   (fb_if.branch_resolve_valid),
-        .branch_mispredict_i      (fb_if.branch_mispredict),
-        .branch_result_tag_i      (fb_if.branch_result_tag),
+        // Completion Bus
+        .completion_valid_0_i (cdb_valid_0),
+        .completion_0_i       (cdb_result_0),
+        .completion_valid_1_i (cdb_valid_1),
+        .completion_1_i       (cdb_result_1),
 
-        // ROB head
-        .rob_head_tag_i           (fb_if.rob_head_tag),
+        // Branch Resolution
+        .branch_resolve_valid_i(fb_if.branch_resolve_valid),
+        .branch_mispredict_i   (fb_if.branch_mispredict),
+        .branch_result_tag_i   (fb_if.branch_result_tag),
+        .rob_head_tag_i        (fb_if.rob_head_tag),
 
-        // Functional unit handshakes — TODO: connect to FUs
-        .issue_alu0_ready_i       ('0),
-        .issue_alu1_ready_i       ('0),
-        .issue_alu2_ready_i       ('0),
-        .issue_mem_ready_i        ('0),
-        .issue_branch_ready_i     (br_issue_ready),
-        .issue_csr_ready_i        ('0),
+        // Functional Units
+        .issue_alu0_ready_i      (alu0_ready),
+        .issue_alu1_ready_i      (alu1_ready),
+        .issue_alu2_ready_i      (alu2_ready),
+        .issue_mem_ready_i       (lsu_ready),
+        .issue_branch_ready_i    (br_issue_ready),
+        .issue_csr_ready_i       (1'b1),// TODO Milo add CSR UNIT and connect
 
-        .issue_alu0_valid_o       (/* TODO */),
-        .issue_alu0_o             (/* TODO */),
-        .issue_alu1_valid_o       (/* TODO */),
-        .issue_alu1_o             (/* TODO */),
-        .issue_alu2_valid_o       (/* TODO */),
-        .issue_alu2_o             (/* TODO */),
-        .issue_mem_valid_o        (/* TODO */),
-        .issue_mem_o              (/* TODO */),
-        .issue_branch_valid_o     (br_issue_valid),
-        .issue_branch_o           (br_issue_uop),
-        .issue_csr_valid_o        (/* TODO */),
-        .issue_csr_o              (/* TODO */),
+    // OUTPUTS
+        // Dispatch
+        .dispatch_accept_count_o (fb_if.dispatch_accept_count),
 
-        // Ready-table dispatch write ports
-        .rt_dispatch_we_0_o       (iq_rt_we_0),
-        .rt_dispatch_has_dest_0_o (iq_rt_has_dest_0),
-        .rt_dispatch_pdst_0_o     (iq_rt_pdst_0),
-        .rt_dispatch_we_1_o       (iq_rt_we_1),
-        .rt_dispatch_has_dest_1_o (iq_rt_has_dest_1),
-        .rt_dispatch_pdst_1_o     (iq_rt_pdst_1)
+        // Functional Units
+        .issue_alu0_valid_o      (alu0_valid),
+        .issue_alu0_o            (alu0_data_i),
+        .issue_alu1_valid_o      (alu1_valid),
+        .issue_alu1_o            (alu1_data_i),
+        .issue_alu2_valid_o      (alu2_valid),
+        .issue_alu2_o            (alu2_data_i),
+        .issue_mem_valid_o       (mem_valid), //Maybe the UIQ outputs should come through the LSU
+        .issue_mem_o             (mem_data_i), //Maybe these UIQ outputs should come through the LSU
+        .issue_branch_valid_o    (br_issue_valid),
+        .issue_branch_o          (branch_unit_data_i),
+
+        //Ready Table
+        .rt_dispatch_we_0_o      //ADD,
+        .rt_dispatch_has_dest_0_o //ADD,
+        .rt_dispatch_pdst_0_o //ADD,
+
+        .rt_dispatch_we_1_o //ADD,
+        .rt_dispatch_has_dest_1_o //ADD,
+        .rt_dispatch_pdst_1_o//ADD
     );
+
+
+
+        //
 
 
     // =========================================================================
@@ -120,7 +135,7 @@ module backend_top
     // IQ -> branch unit handshake
     logic          br_issue_valid;
     logic          br_issue_ready;
-    uiq_pkg::uiq_issue_t br_issue_uop;
+    uiq_issue_t    branch_unit_data_i;
 
     branch_resolution u_branch_resolution (
         .clk_i                    (fb_if.clk_i),
@@ -130,17 +145,17 @@ module backend_top
         .issue_valid_i            (br_issue_valid),
         .issue_ready_o            (br_issue_ready),
 
-        .rs1_data_i               (br_issue_uop.src1_value),
-        .rs2_data_i               (br_issue_uop.src2_value),
-        .branch_op_i              (br_issue_uop.uop.decoded.branch_op),
-        .pc_i                     (br_issue_uop.uop.decoded.pc),
-        .immediate_i              (br_issue_uop.uop.decoded.immediate),
-        .predicted_next_pc_i      (br_issue_uop.uop.decoded.predicted_next_pc),
+        .rs1_data_i               (branch_unit_data_i.src1_value),
+        .rs2_data_i               (branch_unit_data_i.src2_value),
+        .branch_op_i              (branch_unit_data_i.uop.decoded.branch_op),
+        .pc_i                     (branch_unit_data_i.uop.decoded.pc),
+        .immediate_i              (branch_unit_data_i.uop.decoded.immediate),
+        .predicted_next_pc_i      (branch_unit_data_i.uop.decoded.predicted_next_pc),
 
-        .rob_tag_i                (br_issue_uop.uop.rob_tag),
-        .pdst_i                   (br_issue_uop.uop.pdst),
-        .has_destination_i        (br_issue_uop.uop.has_destination),
-        .under_unresolved_branch_i(br_issue_uop.uop.under_unresolved_branch),
+        .rob_tag_i                (branch_unit_data_i.uop.rob_tag),
+        .pdst_i                   (branch_unit_data_i.uop.pdst),
+        .has_destination_i        (branch_unit_data_i.uop.has_destination),
+        .under_unresolved_branch_i(branch_unit_data_i.uop.under_unresolved_branch),
 
         // Backend flush bus
         .flush_valid_o            (flush_valid),

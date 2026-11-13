@@ -121,7 +121,7 @@ package rv32_ooo_pkg;
 
 
     // Decode expresses intent rather than implementation.  For example, the
-    // backend does not need to decode opcode bits again to discover whether an
+    // bacokend does not need to decode opcode bits again to discover whether an
     // immediate or rs2 should feed the ALU.
     typedef struct packed {
         // Fetch Metadata
