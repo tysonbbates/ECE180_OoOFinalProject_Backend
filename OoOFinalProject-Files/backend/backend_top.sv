@@ -9,7 +9,8 @@ module backend_top
     import uiq_pkg::*;
 (
     frontend_backend_if.backend  fb_if,
-    backend_memory_if.backend    mem_if
+    backend_memory_if.backend    mem_if,
+    csr_accelerator_if.csr acc_if
 );
 
     // ALU issue queue connections
@@ -20,6 +21,12 @@ module backend_top
     uiq_pkg::uiq_issue_t alu0_issue;
     uiq_pkg::uiq_issue_t alu1_issue;
     uiq_pkg::uiq_issue_t alu2_issue;
+
+    logic csr_issue_valid, csr_issue_ready;
+    uiq_pkg::uiq_issue_t csr_issue;
+
+    logic csr_completion_valid, csr_completion_ready;
+    execution_result_t csr_completion_result;
 
     // =========================================================================
     // Issue Queue
@@ -101,9 +108,10 @@ module backend_top
         .issue_mem_o              (lsu_data_i),
         .issue_branch_valid_o     (br_issue_valid),
         .issue_branch_o           (branch_unit_data_i),
-        .issue_csr_valid_o        (),
-        .issue_csr_o              (),
-
+        .issue_csr_ready_i        (csr_issue_ready),
+        .issue_csr_valid_o        (csr_issue_valid),
+        .issue_csr_o              (csr_issue),
+        
         // Ready-table dispatch writes (accepted lanes only)
         .rt_dispatch_we_0_o       (iq_rt_we_0),
         .rt_dispatch_has_dest_0_o (iq_rt_has_dest_0),
@@ -299,6 +307,56 @@ module backend_top
         .completion_valid_o(alu2_valid),
         .completion_ready_i(alu2_ready),
         .completion_o(alu2_result)
+    );
+
+
+    // =========================================================
+    // CSR Execution Unit
+    // =========================================================
+
+    csr_implementation u_csr (
+        .clk_i(fb_if.clk_i),
+        .rst_ni(fb_if.rst_ni),
+
+        // Issue Queue
+        .issue_valid_i(csr_issue_valid),
+        .issue_ready_o(csr_issue_ready),
+
+        .rs1_data_i(csr_issue.src1_value),
+        .rs1_arch_i(csr_issue.uop.decoded.rs1),
+
+        .csr_cmd_i(csr_issue.uop.decoded.csr_cmd),
+        .csr_uses_immediate_i(
+            csr_issue.uop.decoded.csr_uses_immediate
+        ),
+        .csr_immediate_i(
+            csr_issue.uop.decoded.csr_immediate
+        ),
+        .csr_address_i(csr_issue.uop.decoded.csr_address),
+
+        // Metadata
+        .rob_tag_i(csr_issue.uop.rob_tag),
+        .pdst_i(csr_issue.uop.pdst),
+        .has_destination_i(csr_issue.uop.has_destination),
+        .under_unresolved_branch_i(
+            csr_issue.uop.under_unresolved_branch
+        ),
+
+        // Branch Recovery
+        .branch_resolve_valid_i(br_resolve_valid),
+        .branch_mispredict_i(branch_mispredict),
+
+        // Completion Arbiter
+        .completion_valid_o(csr_completion_valid),
+        .completion_ready_i(csr_completion_ready),
+        .completion_o(csr_completion_result),
+
+        // Accelerator Interface
+        .acc_activate_o(acc_if.activate),
+        .acc_memory_location_o(acc_if.memory_location),
+        .acc_length_o(acc_if.length),
+        .acc_done_i(acc_if.done),
+        .acc_error_i(acc_if.error)
     );
 
 
