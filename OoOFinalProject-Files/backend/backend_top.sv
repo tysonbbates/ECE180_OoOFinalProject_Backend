@@ -54,79 +54,76 @@ module backend_top
     uiq_issue_t branch_unit_data_i;
 
     uiq u_uiq (
-        .clk_i                     (fb_if.clk_i),
-        .rst_ni                    (fb_if.rst_ni),
+        //INPUTS
+            .clk_i                     (fb_if.clk_i),
+            .rst_ni                    (fb_if.rst_ni),
 
-        // Frontend dispatch
-        .dispatch_count_i         (fb_if.dispatch_count),
-        .dispatch_bundle_i        (fb_if.dispatch_bundle),
-        .dispatch_accept_count_o  (fb_if.dispatch_accept_count),
+            // Frontend dispatch
+            .dispatch_count_i         (fb_if.dispatch_count),
+            .dispatch_bundle_i        (fb_if.dispatch_bundle),
+            .dispatch_accept_count_o  (fb_if.dispatch_accept_count),
 
-        // Physical register file values and ready bits
-        .prf_src1_val_0_i         (prf_rdata_0),
-        .prf_src1_rdy_0_i         (rt_rready_0),
-        .prf_src2_val_0_i         (prf_rdata_1),
-        .prf_src2_rdy_0_i         (rt_rready_1),
-        .prf_src1_val_1_i         (prf_rdata_2),
-        .prf_src1_rdy_1_i         (rt_rready_2),
-        .prf_src2_val_1_i         (prf_rdata_3),
-        .prf_src2_rdy_1_i         (rt_rready_3),
+            // Physical register file values and ready bits
+            .prf_src1_val_0_i         (prf_rdata_0),
+            .prf_src1_rdy_0_i         (rt_rready_0),
+            .prf_src2_val_0_i         (prf_rdata_1),
+            .prf_src2_rdy_0_i         (rt_rready_1),
+            .prf_src1_val_1_i         (prf_rdata_2),
+            .prf_src1_rdy_1_i         (rt_rready_2),
+            .prf_src2_val_1_i         (prf_rdata_3),
+            .prf_src2_rdy_1_i         (rt_rready_3),
 
-        // Completion bus / wakeup
-        .completion_valid_0_i     (cdb_valid_0),
-        .completion_0_i           (cdb_result_0),
-        .completion_valid_1_i     (cdb_valid_1),
-        .completion_1_i           (cdb_result_1),
+            // Completion bus / wakeup
+            .completion_valid_0_i     (cdb_valid_0),
+            .completion_0_i           (cdb_result_0),
+            .completion_valid_1_i     (cdb_valid_1),
+            .completion_1_i           (cdb_result_1),
 
-        // Branch resolution and ROB head
-        .branch_resolve_valid_i   (fb_if.branch_resolve_valid),
-        .branch_mispredict_i      (fb_if.branch_mispredict),
-        .branch_result_tag_i      (fb_if.branch_result_tag),
-        .rob_head_tag_i           (fb_if.rob_head_tag),
+            // Branch resolution and ROB head
+            .branch_resolve_valid_i   (br_resolve_valid),
+            .branch_mispredict_i      (br_mispredict),
+            .branch_result_tag_i      (br_result_tag),
+            .rob_head_tag_i           (fb_if.rob_head_tag),
 
-        // ALU ready handshakes
-        .issue_alu0_ready_i       (alu0_issue_ready),
-        .issue_alu1_ready_i       (alu1_issue_ready),
-        .issue_alu2_ready_i       (alu2_issue_ready),
+            // ALU ready handshakes
+            .issue_alu0_ready_i       (alu0_issue_ready),
+            .issue_alu1_ready_i       (alu1_issue_ready),
+            .issue_alu2_ready_i       (alu2_issue_ready),
 
-        // Not connected yet: LSU issue readiness is NOT LSU completion readiness.
-        // Tie unimplemented units low to prevent dropping instructions.
-        .issue_mem_ready_i        (1'b0),
-        .issue_branch_ready_i     (br_issue_ready),
-        .issue_csr_ready_i        (1'b0),
+            // Not connected yet: LSU issue readiness is NOT LSU completion readiness.
+            .issue_mem_ready_i        (1'b0),
+            .issue_branch_ready_i     (br_issue_ready),
+            .issue_csr_ready_i        (csr_issue_ready),
+        //OUTPUTS
+            // ALU issue outputs
+            .issue_alu0_valid_o       (alu0_issue_valid),
+            .issue_alu0_o             (alu0_issue),
+            .issue_alu1_valid_o       (alu1_issue_valid),
+            .issue_alu1_o             (alu1_issue),
+            .issue_alu2_valid_o       (alu2_issue_valid),
+            .issue_alu2_o             (alu2_issue),
 
-        // ALU issue outputs
-        .issue_alu0_valid_o       (alu0_issue_valid),
-        .issue_alu0_o             (alu0_issue),
-        .issue_alu1_valid_o       (alu1_issue_valid),
-        .issue_alu1_o             (alu1_issue),
-        .issue_alu2_valid_o       (alu2_issue_valid),
-        .issue_alu2_o             (alu2_issue),
-
-        // Other execution-unit issue outputs
-        .issue_mem_valid_o        (lsu_issue_valid),
-        .issue_mem_o              (lsu_data_i),
-        .issue_branch_valid_o     (br_issue_valid),
-        .issue_branch_o           (branch_unit_data_i),
-        .issue_csr_ready_i        (csr_issue_ready),
-        .issue_csr_valid_o        (csr_issue_valid),
-        .issue_csr_o              (csr_issue),
-        
-        // Ready-table dispatch writes (accepted lanes only)
-        .rt_dispatch_we_0_o       (iq_rt_we_0),
-        .rt_dispatch_has_dest_0_o (iq_rt_has_dest_0),
-        .rt_dispatch_pdst_0_o     (iq_rt_pdst_0),
-        .rt_dispatch_we_1_o       (iq_rt_we_1),
-        .rt_dispatch_has_dest_1_o (iq_rt_has_dest_1),
-        .rt_dispatch_pdst_1_o     (iq_rt_pdst_1)
+            // Other execution-unit issue outputs
+            .issue_mem_valid_o        (lsu_issue_valid),
+            .issue_mem_o              (lsu_data_i),
+            .issue_branch_valid_o     (br_issue_valid),
+            .issue_branch_o           (branch_unit_data_i),
+            .issue_csr_valid_o        (csr_issue_valid),
+            .issue_csr_o              (csr_issue),
+            
+            // Ready-table dispatch writes (accepted lanes only)
+            .rt_dispatch_we_0_o       (iq_rt_we_0),
+            .rt_dispatch_has_dest_0_o (iq_rt_has_dest_0),
+            .rt_dispatch_pdst_0_o     (iq_rt_pdst_0),
+            .rt_dispatch_we_1_o       (iq_rt_we_1),
+            .rt_dispatch_has_dest_1_o (iq_rt_has_dest_1),
+            .rt_dispatch_pdst_1_o     (iq_rt_pdst_1)
     );
 
 
     // =========================================================================
     // Mispredict flush — shared signal for completion_arb and IQ flush
     // =========================================================================
-
-    logic branch_mispredict;
     logic flush_valid;
     rob_tag_t flush_tag;
 
@@ -187,7 +184,6 @@ module backend_top
     );
 
     // Drive the fb_if branch-resolution outputs from backend_top — single owner.
-    assign branch_mispredict            = br_mispredict;
     assign fb_if.branch_resolve_valid   = br_resolve_valid;
     assign fb_if.branch_mispredict      = br_mispredict;
     assign fb_if.branch_result_tag      = br_result_tag;
@@ -234,7 +230,7 @@ module backend_top
         ),
 
         .branch_resolve_valid_i(br_resolve_valid),
-        .flush_valid_i(branch_mispredict),
+        .flush_valid_i(br_mispredict),
 
         .completion_valid_o(alu0_valid),
         .completion_ready_i(alu0_ready),
@@ -268,7 +264,7 @@ module backend_top
         ),
 
         .branch_resolve_valid_i(br_resolve_valid),
-        .flush_valid_i(branch_mispredict),
+        .flush_valid_i(br_mispredict),
 
         .completion_valid_o(alu1_valid),
         .completion_ready_i(alu1_ready),
@@ -302,7 +298,7 @@ module backend_top
         ),
 
         .branch_resolve_valid_i(br_resolve_valid),
-        .flush_valid_i(branch_mispredict),
+        .flush_valid_i(br_mispredict),
 
         .completion_valid_o(alu2_valid),
         .completion_ready_i(alu2_ready),
@@ -344,7 +340,7 @@ module backend_top
 
         // Branch Recovery
         .branch_resolve_valid_i(br_resolve_valid),
-        .branch_mispredict_i(branch_mispredict),
+        .branch_mispredict_i(br_mispredict),
 
         // Completion Arbiter
         .completion_valid_o(csr_completion_valid),
@@ -389,7 +385,7 @@ module backend_top
     logic              rt_wb_under_branch_0,  rt_wb_under_branch_1;
 
     completion_arb u_completion_arb (
-        .branch_mispredict_i      (branch_mispredict),
+        .branch_mispredict_i      (br_mispredict),
 
         // ALU 0
         .alu0_valid_i             (alu0_valid),
@@ -522,7 +518,7 @@ module backend_top
         .wb_pdst_1_i          (rt_wb_pdst_1),
         .wb_under_branch_1_i  (rt_wb_under_branch_1),
 
-        .branch_mispredict_i  (branch_mispredict),
+        .branch_mispredict_i  (br_mispredict),
 
         // IQ query ports
         .raddr_0_i            (rt_raddr_0),
