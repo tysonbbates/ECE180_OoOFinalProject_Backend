@@ -63,7 +63,7 @@ async def test_reset_state(dut):
     # All valid bits are 0
     for i in range(16):
         valid_bit = int(dut.queue_q[i].value)
-        assert valid_bit == 0, f"Queue index {} is {valid_bit}, Expected: 0"
+        assert valid_bit == 0, f"Queue index {i} is {valid_bit}, Expected: 0"
 
 
 
