@@ -55,9 +55,9 @@ async def test_reset_state(dut):
     assert occupancy==0, f"Reset Occupancy: {occupancy}, Expected: 0"
 
     # Can accept 2 on next cycle if needed from frontend
-    dipatch_count_i = 2;
+    dut.dispatch_count_i.value = 2;
     await Timer(1, unit="ns")
-    accept_count = int(dut.occupancy_q.value)
+    accept_count = int(dut.dispatch_accept_count_o.value)
     assert accept_count == 2, f"Dispatch Accept: {accept_count}, Expected: 2"
 
     # All valid bits are 0
@@ -65,11 +65,38 @@ async def test_reset_state(dut):
         valid_bit = int(dut.queue_q[i].value)
         assert valid_bit == 0, f"Queue index {i} is {valid_bit}, Expected: 0"
 
+async def dispatch_instructions(dut, count):
+    dut.dispatch_count_i.value = count
+    await Timer(1, unit='ns')
+    accepted = int(dut.dispatch_accept_count_o.value)
+    await RisingEdge(dut.clk_i)
+    return accepted
 
 
 @cocotb.test()
-async def backpressure_tb(dut):
-    clock = Clock(dut,10, units='ns')
+async def test_boundaries_and_backpressure(dut):
+    await reset_dut(dut)
+
+    queue_size = dut.ISSUE_QUEUE_SIZE.value
+    # test accepts 1 on empty queue when fed 1 instruction
+    accepted = await dispatch_instructions(dut, 1)
+    assert int(accepted) == 1, f"Failed to accept one instruction on empty queue. Accepted {accepted}, Expected: 1"
+    
+    #test it accepts 2 for every dispatch of 2 while queue isn't full
+    for i in range(7):
+        accepted = await dispatch_instructions(dut,2)
+        assert int(accepted) == 2,f"Failed to accept 2 instuctions, on cycle {i}. Accepted {accepted}"
+
+    # test it only accepts 1 when queue has 15 entries
+    accepted = await dispatch_instructions(dut,2)
+    assert int(accepted) == 1,f"Failed to backpressure and partial accept. Accepted {accepted}, Expected: 1"
+
+    # test queue overflow, accept 0
+    accepted = await dispatch_instructions(dut, 2)
+    assert int(accepted) == 0,f"Overflow failed. Accepted {accepted}, Expected: 0"
+
+    occupancy = int(dut.occupancy_q.value)
+    assert occupancy==queue_size,f"Final occupancy {occupancy}, Expected: {queue_size}"
 
 
 

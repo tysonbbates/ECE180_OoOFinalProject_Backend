@@ -1,4 +1,4 @@
-# Makefile for Cocotb simulation of ready_table with Verilator
+# Makefile for Cocotb simulation of uiq with Verilator
 SIM ?= verilator
 TOPLEVEL_LANG ?= verilog
 
@@ -7,7 +7,7 @@ MAKEFLAGS += -s --no-print-directory
 PWD = $(shell pwd)
 
 VERILOG_SOURCES += $(PWD)/../../common/rv32_ooo_pkg.sv
-VERILOG_SOURCES += $(PWD)/../../backedn/uiq_pkg.sv
+VERILOG_SOURCES += $(PWD)/../../backend/uiq_pkg.sv
 VERILOG_SOURCES += $(PWD)/../../backend/uiq.sv
 
 TOPLEVEL = uiq
