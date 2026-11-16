@@ -34,6 +34,29 @@ def setup_mock_uop(dut, psrc1=0, psrc2=0, pdst=0, uses_rs1=1, uses_rs2=0, has_de
 
     dut.dispatch_bundle_i.value = bundle_val
 
+def mock_uop(psrc1=0, psrc2=0, pdst=0, uses_rs1=1, uses_rs2=0, has_dest=1, uop_class=1, rob_tag=0, under_unresolved_branch=0):
+    under_branch_shift = 0
+    has_dest_shift     = 1
+    pdst_shift         = 2
+    psrc2_shift        = 8
+    psrc1_shift        = 14
+    rob_tag_shift      = 20
+    uop_class_shift = 26 + 72
+    uses_rs2_shift  = 26 + 76
+    uses_rs1_shift  = 26 + 77
+
+    uop = 0
+    uop |= (under_unresolved_branch & 0x1) << under_branch_shift
+    uop |= (has_dest & 0x1) << has_dest_shift
+    uop |= (pdst & 0x3F) << pdst_shift
+    uop |= (psrc2 & 0x3F) << psrc2_shift
+    uop |= (psrc1 & 0x3F) << psrc1_shift
+    uop |= (rob_tag & 0x3F) << rob_tag_shift
+    uop |= (uop_class & 0x7) << uop_class_shift
+    uop |= (uses_rs2 & 0x1) << uses_rs2_shift
+    uop |= (uses_rs1 & 0x1) << uses_rs1_shift
+    return uop
+
 def setup_mock_completion(dut, channel, writeback_valid=1, pdst=0, value=0, rob_tag=0, under_branch=0):
     # Builds a flat 46 bit integer for execution_result_t ports
     under_branch_shift = 0
@@ -181,5 +204,114 @@ async def test_raw_and_wakeup(dut):
     alu0_valid = int(dut.issue_alu0_valid_o.value)
     assert alu0_valid == 1, "Instruction failed to issue after operand wakeup"
     captured_src1 = int(dut.issue_alu0_o.value[63:32])
-    assert captured_src1 == 7, f"Expected captured value 7, got {captured_value}"
+    assert captured_src1 == 7, f"Expected captured value 7, got {captured_src1}"
 
+@cocotb.test()
+async def test_selection_and_resources(dut):
+    await reset_dut(dut)
+    # Stall units to fill uiq
+    dut.issue_alu0_ready_i.value = 0
+    dut.issue_alu1_ready_i.value = 0
+    dut.issue_alu2_ready_i.value = 0
+    # Dispatch 4 fully ready ALU operations with ROB head tags
+    for i in range(4):
+        setup_mock_uop(dut, uop_class=1, rob_tag=10+i, uses_rs1=0, uses_rs2=0)
+        accepted = await dispatch_instructions(dut, 1)
+        assert accepted == 1, f"Failed to accept instruction {i}"
+    dut.dispatch_count_i.value = 0
+    await Timer(1, unit="ns")
+    await RisingEdge(dut.clk_i)
+    # Check occupancy = 4
+    occupancy = int(dut.occupancy_q.value)
+    assert occupancy == 4, f"Expected occupancy 4, got {occupancy}"
+    # Ready all alu units
+    dut.issue_alu0_ready_i.value = 1
+    dut.issue_alu1_ready_i.value = 1
+    dut.issue_alu2_ready_i.value = 1
+    await Timer(1, unit="ns")
+    # Verify all 3 ALUs issue simultaneously
+    alu0_valid = int(dut.issue_alu0_valid_o.value)
+    alu1_valid = int(dut.issue_alu1_valid_o.value)
+    alu2_valid = int(dut.issue_alu2_valid_o.value)
+    assert alu0_valid == 1, "ALU0 should have a valid issue"
+    assert alu1_valid == 1, "ALU1 should have a valid issue"
+    assert alu2_valid == 1, "ALU2 should have a valid issue"
+    #Verify age based selection
+    tag0 = int(dut.issue_alu0_o.value[89:84])
+    tag1 = int(dut.issue_alu1_o.value[89:84])
+    tag2 = int(dut.issue_alu2_o.value[89:84])
+    assert tag0 == 10, f"ALU0 issued wrong age: got tag {tag0}, expected 10"
+    assert tag1 == 11, f"ALU1 issued wrong age: got tag {tag1}, expected 11"
+    assert tag2 == 12, f"ALU2 issued wrong age: got tag {tag2}, expected 12"
+    # Verify they left the queue
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    new_occupancy = int(dut.occupancy_q.value)
+    assert new_occupancy == 1, f"Expected occupancy 1 after issuing 3, got {new_occupancy}"
+
+@cocotb.test()
+async def test_simulatenous_functionality(dut):
+    await reset_dut(dut)
+    #Pre load queue with mixed states
+    dut.dispatch_bundle_i.value = mock_uop(rob_tag=10, uses_rs1=0) << 215
+    await dispatch_instructions(dut, 1)
+    dut.dispatch_bundle_i.value = mock_uop(rob_tag=11, uses_rs1=0) << 215
+    await dispatch_instructions(dut, 1)
+    dut.dispatch_bundle_i.value = mock_uop(rob_tag=12, uses_rs1=0, under_unresolved_branch=1) << 215
+    await dispatch_instructions(dut, 1)
+    dut.dispatch_bundle_i.value = mock_uop(rob_tag=13, uses_rs1=1, under_unresolved_branch=1) << 215
+    await dispatch_instructions(dut, 1)
+    #Check preloaded 4 instructions
+    await Timer(1, unit='ns')
+    occupancy = int(dut.occupancy_q.value)
+    assert occupancy == 4, f"Preload failed, occupancy is {occupancy}, expected 4"
+
+    # Cycle with multiple events
+        # Set alu0 to ready for an issue
+    dut.issue_alu0_ready_i.value = 1
+        # Trigger a flush for unresolved branches
+    dut.branch_resolve_valid_i.value = 1
+    dut.branch_mispredict_i.value = 1
+        # Trigger a 2 wide dispatch of new instructions (should get blocked becuase of flush)
+    lane0_val = mock_uop(rob_tag=14, uses_rs1=0)
+    lane1_val = mock_uop(rob_tag=15, uses_rs1=0)
+    dut.dispatch_bundle_i.value = (lane0_val << 215) | lane1_val
+    dut.dispatch_count_i.value = 2
+        # Verify the issue outputs show the index 0 instruction
+    await Timer(1,unit='ns')
+    alu0_valid = int(dut.issue_alu0_valid_o.value)
+    alu0_tag = int(dut.issue_alu0_o.value[89:84])
+    assert alu0_valid == 1 and alu0_tag == 10, f"Failed to issue UIQ Index 0 during simultaneous cycle. alu0_valid: {alu0_valid}, alu0_tag: {alu0_tag}"
+        # Verify the dispatch outputs accepted both new instructions
+    await Timer(1, unit='ns')
+    accepted = int(dut.dispatch_accept_count_o.value)
+    assert accepted == 0, f"Accepted {accepted} dispatches, instead of blocking during flush cycle"
+        # Clock the state updates in
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # Verify sequential state update
+        # set triggers to low
+    dut.issue_alu0_ready_i.value = 0
+    dut.branch_resolve_valid_i.value = 0
+    dut.branch_mispredict_i.value = 0
+
+    await Timer(1, unit="ns")
+        # verify accepted stalled dispatches once flush is cleared
+    accepted = int(dut.dispatch_accept_count_o.value)
+    assert accepted == 2, f"Failed to accept 2 dispatches after flush cleared, accepted {accepted}"
+    
+
+        # Final occupancy should be 4 - 1(issued) - 2(flushed) + 2(dispatched) = 3
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    final_occupancy = int(dut.occupancy_q.value)
+    assert final_occupancy == 3, f"Queue update failed, occupancy is {final_occupancy}, expected 3"
+    
+        # Extract ROB tags of surviving entries to validate ordering
+    tag_idx0 = int(dut.queue_q[0].value[91:86])
+    tag_idx1 = int(dut.queue_q[1].value[91:86])
+    tag_idx2 = int(dut.queue_q[2].value[91:86])
+    assert tag_idx0 == 11, f"Shift failed: Index 0 tag is {tag_idx0}, expected 11 (survivor)"
+    assert tag_idx1 == 14, f"Insert failed: Index 1 tag is {tag_idx1}, expected 14 (lane 0)"
+    assert tag_idx2 == 15, f"Insert failed: Index 2 tag is {tag_idx2}, expected 15 (lane 1)"
