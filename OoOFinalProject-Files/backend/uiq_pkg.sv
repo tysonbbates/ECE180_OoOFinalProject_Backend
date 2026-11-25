@@ -18,5 +18,5 @@ package uiq_pkg;
         logic [XLEN-1:0]  src1_value;
         logic [XLEN-1:0]  src2_value;
     } uiq_issue_t;
- 
+
 endpackage

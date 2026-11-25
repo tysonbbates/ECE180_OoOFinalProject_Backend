@@ -4,6 +4,10 @@ module csr_implementation
 (
     input logic clk_i, rst_ni,
 
+    // Retirement
+    input logic     retire_valid_i,
+    input rob_tag_t retire_tag_i,
+
     // Issue Queue
     input  logic issue_valid_i,
     output logic issue_ready_o,
@@ -41,6 +45,9 @@ module csr_implementation
     // CSR registers
     logic activate_q, error_q;
     logic start_pending_q;
+    logic activate_pending_retire_q;
+    rob_tag_t activate_rob_tag_q;
+    logic activate_under_branch_q;
     logic [31:0] memory_q, length_q;
 
     assign acc_activate_o = activate_q;
@@ -55,7 +62,7 @@ module csr_implementation
         case (csr_address_i)
             CSR_ACC_ACTIVATE:
                 old_value = {30'b0, error_q,
-                             (activate_q | start_pending_q)};
+                             (activate_q | start_pending_q | activate_pending_retire_q)};
             CSR_ACC_MEMORY_LOCATION:
                 old_value = memory_q;
             CSR_ACC_LENGTH:
@@ -118,6 +125,9 @@ module csr_implementation
             activate_q <= 0;
             error_q <= 0;
             start_pending_q <= 0;
+            activate_pending_retire_q <= 0;
+            activate_rob_tag_q <= '0;
+            activate_under_branch_q <= 0;
             memory_q <= 0;
             length_q <= 0;
             pending_q <= 0;
@@ -137,19 +147,33 @@ module csr_implementation
                 start_pending_q <= 0;
             end
 
+            // Retirement gating for accelerator activation
+            if (branch_mispredict_i && activate_pending_retire_q &&
+                activate_under_branch_q) begin
+                activate_pending_retire_q <= 1'b0;
+            end else if (retire_valid_i && activate_pending_retire_q &&
+                         (retire_tag_i == activate_rob_tag_q)) begin
+                activate_pending_retire_q <= 1'b0;
+                if (acc_done_i) begin
+                    start_pending_q <= 1'b1;
+                end else begin
+                    activate_q <= 1'b1;
+                end
+            end else if (branch_resolve_valid_i && !branch_mispredict_i &&
+                         activate_pending_retire_q) begin
+                activate_under_branch_q <= 1'b0;
+            end
+
             // Accepted CSR operation
             if (issue_fire && csr_write) begin
                 case (csr_address_i)
                     CSR_ACC_ACTIVATE: begin
-                        if (!activate_q) begin
+                        if (!activate_q && !start_pending_q && !activate_pending_retire_q) begin
                             error_q <= 0;
-                            activate_q <= 0;
-                            start_pending_q <= 0;
                             if (new_value[0]) begin
-                                if (acc_done_i)
-                                    start_pending_q <= 1;
-                                else
-                                    activate_q <= 1;
+                                activate_pending_retire_q <= 1'b1;
+                                activate_rob_tag_q <= rob_tag_i;
+                                activate_under_branch_q <= under_unresolved_branch_i;
                             end
                         end
                     end

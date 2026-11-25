@@ -65,6 +65,8 @@ async def reset_dut(dut):
     # Every test starts with a new and known set of input values.
     dut.clk_i.value = 0
     dut.rst_ni.value = 0
+    dut.retire_valid_i.value = 0
+    dut.retire_tag_i.value = 0
     dut.issue_valid_i.value = 0
     dut.rs1_data_i.value = 0
     dut.rs1_arch_i.value = 0
@@ -84,6 +86,15 @@ async def reset_dut(dut):
     await settle()
     await tick(dut)
     dut.rst_ni.value = 1
+    await settle()
+
+
+async def retire(dut, tag):
+    dut.retire_valid_i.value = 1
+    dut.retire_tag_i.value = tag
+    await tick(dut)
+    dut.retire_valid_i.value = 0
+    dut.retire_tag_i.value = 0
     await settle()
 
 
@@ -318,11 +329,20 @@ async def test_accelerator_start_done_and_repeated_jobs(dut):
     await reset_dut(dut)
     await send(dut, addr=CSR_ACC_MEMORY_LOCATION, cmd=CSR_RW, rs1=0x1000)
     await send(dut, addr=CSR_ACC_LENGTH, cmd=CSR_RW, rs1=784)
-    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1)
+    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1, tag=1)
     check_completion(dut, tag=1, pdst=2, value=0)
-    assert int(dut.acc_activate_o.value) == 1
+    assert int(dut.acc_activate_o.value) == 0, "Accelerator activated before retirement"
     assert int(dut.acc_memory_location_o.value) == 0x1000
     assert int(dut.acc_length_o.value) == 784
+    assert await read_csr(dut, CSR_ACC_ACTIVATE) == 1
+
+    # Non-matching retire tag must NOT activate
+    await retire(dut, tag=9)
+    assert int(dut.acc_activate_o.value) == 0, "Accelerator activated on mismatched retire tag"
+
+    # Matching retire tag activates
+    await retire(dut, tag=1)
+    assert int(dut.acc_activate_o.value) == 1
     assert await read_csr(dut, CSR_ACC_ACTIVATE) == 1
 
     dut.acc_done_i.value = 1
@@ -332,10 +352,16 @@ async def test_accelerator_start_done_and_repeated_jobs(dut):
     assert await read_csr(dut, CSR_ACC_ACTIVATE) == 0
 
     # Accelerator may still have done high after first job. New job is held
-    # pending and only starts after done goes low (avoids stale done).
-    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1)
+    # pending retirement, and once retired, waits until done goes low.
+    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1, tag=2)
     assert int(dut.acc_activate_o.value) == 0
     assert await read_csr(dut, CSR_ACC_ACTIVATE) == 1
+
+    # Retire the second job while acc_done_i is still high
+    await retire(dut, tag=2)
+    assert int(dut.acc_activate_o.value) == 0, "Job started while acc_done_i was high"
+    assert await read_csr(dut, CSR_ACC_ACTIVATE) == 1
+
     for _ in range(3):
         await tick(dut)
         assert int(dut.acc_activate_o.value) == 0
@@ -352,7 +378,9 @@ async def test_accelerator_start_done_and_repeated_jobs(dut):
 async def test_accelerator_error_and_busy_write(dut):
     """9. Sticky error, busy ACTIVATE writes ignored, idle write clears error."""
     await reset_dut(dut)
-    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1)
+    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1, tag=3)
+    assert int(dut.acc_activate_o.value) == 0
+    await retire(dut, tag=3)
     assert int(dut.acc_activate_o.value) == 1
 
     # Attempt to clear ACTIVATE while hardware reports job running.
@@ -467,3 +495,54 @@ async def test_randomized_csr_scoreboard(dut):
         assert int(dut.acc_length_o.value) == model[CSR_ACC_LENGTH], (
             f"Cycle {cycle}: LENGTH mismatch"
         )
+
+
+@cocotb.test()
+async def test_accelerator_retirement_gating_and_mispredict(dut):
+    """12. Speculative activation squashed on mispredict; correct branch resolution allows activation."""
+    await reset_dut(dut)
+
+    # 1. Speculative activate under unresolved branch
+    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1,
+               tag=15, under_branch=1)
+    check_completion(dut, tag=15, pdst=2, value=0, under_branch=1)
+    assert int(dut.acc_activate_o.value) == 0
+
+    # Branch mispredict squashes speculative activate
+    dut.branch_mispredict_i.value = 1
+    dut.branch_resolve_valid_i.value = 1
+    await tick(dut)
+    dut.branch_mispredict_i.value = 0
+    dut.branch_resolve_valid_i.value = 0
+    await settle()
+
+    # Even if retire arrives for tag 15, accelerator must NOT activate
+    await retire(dut, tag=15)
+    assert int(dut.acc_activate_o.value) == 0, "Squashed speculative activate activated on retire"
+
+    # 2. Speculative activate under branch that resolves correctly
+    await send(dut, addr=CSR_ACC_ACTIVATE, cmd=CSR_RW, rs1=1,
+               tag=16, under_branch=1)
+    check_completion(dut, tag=16, pdst=2, value=0, under_branch=1)
+    assert int(dut.acc_activate_o.value) == 0
+
+    # Branch resolves correctly (no mispredict)
+    dut.branch_resolve_valid_i.value = 1
+    dut.branch_mispredict_i.value = 0
+    await tick(dut)
+    dut.branch_resolve_valid_i.value = 0
+    await settle()
+
+    # Later unrelated mispredict occurs
+    dut.branch_mispredict_i.value = 1
+    await tick(dut)
+    dut.branch_mispredict_i.value = 0
+    await settle()
+
+    # Tag 16 was verified non-speculative, so it should activate upon retirement
+    await retire(dut, tag=16)
+    assert int(dut.acc_activate_o.value) == 1, "Non-speculative activate failed to activate on retire"
+
+    dut.acc_done_i.value = 1
+    await tick(dut)
+    assert int(dut.acc_activate_o.value) == 0

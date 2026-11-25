@@ -44,8 +44,9 @@ module backend_top
     logic     iq_rt_has_dest_0, iq_rt_has_dest_1;
     phys_reg_t iq_rt_pdst_0,    iq_rt_pdst_1;
 
-    // LSU issue-queue output (LSU request path still needs integration)
+    // LSU / Memory execution unit handshake
     logic lsu_issue_valid;
+    logic mem_issue_ready;
     uiq_issue_t lsu_data_i;
 
     // Branch issue-queue output
@@ -90,8 +91,8 @@ module backend_top
             .issue_alu1_ready_i       (alu1_issue_ready),
             .issue_alu2_ready_i       (alu2_issue_ready),
 
-            // Not connected yet: LSU issue readiness is NOT LSU completion readiness.
-            .issue_mem_ready_i        (1'b0),
+            // LSU ready handshakes
+            .issue_mem_ready_i        (mem_issue_ready),
             .issue_branch_ready_i     (br_issue_ready),
             .issue_csr_ready_i        (csr_issue_ready),
         //OUTPUTS
@@ -314,6 +315,10 @@ module backend_top
         .clk_i(fb_if.clk_i),
         .rst_ni(fb_if.rst_ni),
 
+        // Retirement
+        .retire_valid_i(fb_if.retire_valid),
+        .retire_tag_i(fb_if.retire_tag),
+
         // Issue Queue
         .issue_valid_i(csr_issue_valid),
         .issue_ready_o(csr_issue_ready),
@@ -353,6 +358,35 @@ module backend_top
         .acc_length_o(acc_if.length),
         .acc_done_i(acc_if.done),
         .acc_error_i(acc_if.error)
+    );
+
+
+    // =========================================================================
+    // Memory Execution Unit (1-Entry Holding Register)
+    // =========================================================================
+
+    memory_execution_unit u_mem_unit (
+        .clk_i                    (fb_if.clk_i),
+        .rst_ni                   (fb_if.rst_ni),
+
+        // Issue Queue Handshake (Producer Side)
+        .issue_valid_i            (lsu_issue_valid),
+        .issue_ready_o            (mem_issue_ready),
+        .issue_uop_i              (lsu_data_i.uop),
+        .src1_value_i             (lsu_data_i.src1_value),
+        .src2_value_i             (lsu_data_i.src2_value),
+
+        // ROB Head Tracking & Branch Recovery
+        .rob_head_tag_i           (fb_if.rob_head_tag),
+        .branch_mispredict_i      (br_mispredict),
+
+        // LSU Interface (backend_memory_if) (Consumer Side)
+        .lsu_issue_valid_o        (mem_if.issue_valid),
+        .lsu_issue_ready_i        (mem_if.issue_ready),
+        .lsu_issue_uop_o          (mem_if.issue_uop),
+        .lsu_source_1_o           (mem_if.source_1),
+        .lsu_source_2_o           (mem_if.source_2),
+        .lsu_rob_head_tag_o       (mem_if.rob_head_tag)
     );
 
 
@@ -540,11 +574,9 @@ module backend_top
 
 
     // =========================================================================
-    // ROB head / retire passthrough (frontend -> backend_memory_if)
+    // ROB head passthrough (frontend -> memory_execution_unit -> backend_memory_if)
     //
-    // The LSU needs rob_head_tag to determine which stores are safe to commit.
+    // mem_if.rob_head_tag is driven via u_mem_unit from fb_if.rob_head_tag.
     // =========================================================================
-
-    assign mem_if.rob_head_tag = fb_if.rob_head_tag;
 
 endmodule
