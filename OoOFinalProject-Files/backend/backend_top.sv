@@ -407,6 +407,11 @@ module backend_top
         .br_ready_o               (br_completion_ready),
         .br_result_i              (br_completion_result),
 
+        // CSR
+        .csr_valid_i              (csr_completion_valid),
+        .csr_ready_o              (csr_completion_ready),
+        .csr_result_i             (csr_completion_result),
+
         // LSU
         .lsu_valid_i              (mem_if.result_valid),
         .lsu_ready_o              (lsu_ready),
@@ -471,7 +476,7 @@ module backend_top
         .rdata_3_o (prf_rdata_3),
 
         // Write ports (from completion arbiter)
-        // Port 1 is the memory/LSU port and has priority inside prf.
+        // Write port 0 has priority inside prf.
         .we_0_i    (prf_we_0),
         .waddr_0_i (prf_waddr_0),
         .wdata_0_i (prf_wdata_0),

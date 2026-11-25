@@ -251,12 +251,15 @@ async def test_completion_ready_already_high(dut):
 
 @cocotb.test()
 async def test_async_reset_clears_pending_result(dut):
-    """Reset while completion stalled must clear completion/flush and block issue."""
+    """Synchronous reset while completion stalled must clear completion/flush and block issue."""
     await reset_dut(dut)
     await issue(dut, op=BR_JAL, tag=0x3F, has_dest=1,
                 pred=0, pc=0x400, imm=0x40)
     await FallingEdge(dut.clk_i)
     dut.rst_ni.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.issue_ready_o.value) == 0
+    await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert int(dut.completion_valid_o.value) == 0
     assert int(dut.branch_resolve_valid_o.value) == 0

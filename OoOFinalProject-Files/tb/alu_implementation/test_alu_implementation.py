@@ -161,13 +161,12 @@ async def reset_dut(dut):
         getattr(dut, signal).value = value
     cocotb.start_soon(Clock(dut.clk_i, 10, unit="ns").start())
 
-    await Timer(1, unit="ns")
+    await RisingEdge(dut.clk_i)
+    await FallingEdge(dut.clk_i)
     assert int(dut.completion_valid_o.value) == 0, "Reset must clear completion_valid"
     assert int(dut.issue_ready_o.value) == 0, "Reset must deassert issue_ready"
     assert int(dut.completion_o.value) == 0, "Reset must clear the completion record"
 
-    await RisingEdge(dut.clk_i)
-    await FallingEdge(dut.clk_i)
     dut.rst_ni.value = 1
     await Timer(1, unit="ns")
     assert int(dut.issue_ready_o.value) == 1, "Empty ALU must be ready after reset"
@@ -399,7 +398,7 @@ async def test_correct_branch_resolution_clears_speculation(dut):
 
 @cocotb.test()
 async def test_async_reset_drops_pending_result(dut):
-    """Active-low reset clears pending completion without a clock edge."""
+    """Synchronous active-low reset clears pending completion upon clock edge."""
     sb = await reset_dut(dut)
     await cycle(dut, sb, issue_valid_i=1, alu_op_i=OR,
                 rs1_data_i=0x12, rs2_data_i=0x34,
@@ -409,11 +408,14 @@ async def test_async_reset_drops_pending_result(dut):
     await FallingEdge(dut.clk_i)
     dut.rst_ni.value = 0
     await Timer(1, unit="ns")
+    assert int(dut.issue_ready_o.value) == 0
+
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert int(dut.completion_valid_o.value) == 0
     assert int(dut.issue_ready_o.value) == 0
     assert int(dut.completion_o.value) == 0
 
-    await RisingEdge(dut.clk_i)
     await FallingEdge(dut.clk_i)
     # Prevent a stale request from being accepted between reset release
     # and the next test-vector update.

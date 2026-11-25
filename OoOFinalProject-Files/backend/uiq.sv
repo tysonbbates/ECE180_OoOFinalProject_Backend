@@ -3,8 +3,8 @@ module uiq
     import uiq_pkg::*;
 #(
     parameter int unsigned ISSUE_QUEUE_SIZE = 16,
-    // Set to 1 if stores must wait for the ROB head before issuing, 0 if they can issue out-of-order
-    parameter bit STORES_HEAD_ONLY = 1'b0
+    // Set to 1 if memory operations (loads and stores) must wait for the ROB head before issuing (prevents deadlock)
+    parameter bit MEM_HEAD_ONLY = 1'b1
 ) (
     input  logic              clk_i,
     input  logic              rst_ni,
@@ -280,8 +280,7 @@ module uiq
                           !flush_mask[i]; // valid, ready operands, and not going to be flushed
  
             alu_req[i]    = is_ready[i] && (cls == UOP_ALU);
-            mem_req[i]    = is_ready[i] && ((cls == UOP_LOAD) ||
-                                            ((cls == UOP_STORE) && (!STORES_HEAD_ONLY || at_head)));
+            mem_req[i]    = is_ready[i] && ((cls == UOP_LOAD) || (cls == UOP_STORE)) && (!MEM_HEAD_ONLY || at_head);
             branch_req[i] = is_ready[i] && ((cls == UOP_BRANCH) || (cls == UOP_JUMP));
             csr_req[i]    = is_ready[i] && (cls == UOP_CSR) && at_head;
         end

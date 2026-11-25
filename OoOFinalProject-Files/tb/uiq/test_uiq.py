@@ -315,3 +315,74 @@ async def test_simulatenous_functionality(dut):
     assert tag_idx0 == 11, f"Shift failed: Index 0 tag is {tag_idx0}, expected 11 (survivor)"
     assert tag_idx1 == 14, f"Insert failed: Index 1 tag is {tag_idx1}, expected 14 (lane 0)"
     assert tag_idx2 == 15, f"Insert failed: Index 2 tag is {tag_idx2}, expected 15 (lane 1)"
+
+
+@cocotb.test()
+async def test_memory_issue_head_of_rob_gating(dut):
+    """Verify memory operations only issue when operands are ready AND at head of ROB."""
+    await reset_dut(dut)
+    dut.issue_mem_ready_i.value = 1
+
+    # 1. Dispatch a LOAD (uop_class=4) with ready operands, but rob_head_tag != rob_tag
+    dut.rob_head_tag_i.value = 5  # ROB head is 5
+    setup_mock_uop(dut, uop_class=4, rob_tag=10, uses_rs1=0, uses_rs2=0)
+    accepted = await dispatch_instructions(dut, 1)
+    assert accepted == 1, "Failed to accept LOAD uop"
+    dut.dispatch_count_i.value = 0
+    await Timer(1, unit="ns")
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # Load has ready operands, but rob_tag (10) != rob_head_tag (5) -> must NOT issue!
+    assert int(dut.issue_mem_valid_o.value) == 0, (
+        "Memory uop must NOT issue when not at head of ROB (MEM_HEAD_ONLY rule)"
+    )
+
+    # 2. Advance rob_head_tag_i to 10 -> now at head of ROB
+    dut.rob_head_tag_i.value = 10
+    await Timer(1, unit="ns")
+    assert int(dut.issue_mem_valid_o.value) == 1, (
+        "Memory uop should issue once rob_head_tag matches"
+    )
+    issued_tag = int(dut.issue_mem_o.value[89:84])
+    assert issued_tag == 10, f"Expected issued tag 10, got {issued_tag}"
+
+    # Cycle clock to consume the load
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert int(dut.occupancy_q.value) == 0, "Queue should be empty after load issue"
+
+    # 3. Dispatch a STORE (uop_class=5) at head of ROB, but operands NOT ready
+    dut.rob_head_tag_i.value = 15
+    dut.prf_src1_rdy_0_i.value = 0  # Not ready
+    setup_mock_uop(dut, uop_class=5, rob_tag=15, psrc1=8, uses_rs1=1, uses_rs2=0)
+    accepted = await dispatch_instructions(dut, 1)
+    assert accepted == 1, "Failed to accept STORE uop"
+    dut.dispatch_count_i.value = 0
+    await Timer(1, unit="ns")
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # Store is at head of ROB (15 == 15), but operand psrc1=8 is not ready -> must NOT issue!
+    assert int(dut.issue_mem_valid_o.value) == 0, (
+        "Memory uop must NOT issue when operands are not ready, even if at head of ROB"
+    )
+
+    # 4. Wake up psrc1=8 via CDB completion broadcast on Channel 0
+    setup_mock_completion(dut, channel=0, writeback_valid=1, pdst=8, value=0x1234, rob_tag=9)
+    dut.completion_valid_0_i.value = 1
+    await RisingEdge(dut.clk_i)
+    dut.completion_valid_0_i.value = 0
+    await Timer(1, unit="ns")
+
+    # Operand is now ready and at head of ROB -> must issue!
+    assert int(dut.issue_mem_valid_o.value) == 1, (
+        "Store uop should issue once operands become ready at head of ROB"
+    )
+    store_tag = int(dut.issue_mem_o.value[89:84])
+    assert store_tag == 15, f"Expected store tag 15, got {store_tag}"
+
+    # Clock to consume store
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert int(dut.occupancy_q.value) == 0, "Queue should be empty after store issue"

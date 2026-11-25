@@ -113,7 +113,7 @@ module alu_implementation
     // Sequential Completion Buffer
     // ---------------------------------------------------------
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i) begin
         if (!rst_ni) begin
             completion_pending_q <= 1'b0;
             completion_q <= '0;

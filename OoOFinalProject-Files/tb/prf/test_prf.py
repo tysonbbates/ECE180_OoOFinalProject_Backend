@@ -131,25 +131,25 @@ async def test_combinational_bypass(dut):
 
 
 @cocotb.test()
-async def test_bypass_priority_port1_over_port0(dut):
-    """5. Verify that write port 1 (Memory LSU) has priority over port 0 (Exec Unit) on collision."""
+async def test_bypass_priority_port0_over_port1(dut):
+    """5. Verify that write port 0 has priority over port 1 on collision."""
     await reset_dut(dut)
 
     # Both ports attempt to write to the SAME register (r15)
     dut.we_0_i.value = 1
     dut.waddr_0_i.value = 15
-    dut.wdata_0_i.value = 0x0000_AAAA  # Port 0 (lower priority)
+    dut.wdata_0_i.value = 0x0000_AAAA  # Port 0 (higher priority)
 
     dut.we_1_i.value = 1
     dut.waddr_1_i.value = 15
-    dut.wdata_1_i.value = 0x0000_BBBB  # Port 1 (higher priority)
+    dut.wdata_1_i.value = 0x0000_BBBB  # Port 1 (lower priority)
 
     dut.raddr_0_i.value = 15
 
     # Check combinational bypass
     await Timer(1, unit="ns")
-    assert dut.rdata_0_o.value == 0x0000_BBBB, (
-        f"Combinational bypass collision: expected Port 1 (0xBBBB), got {dut.rdata_0_o.value:#x}"
+    assert dut.rdata_0_o.value == 0x0000_AAAA, (
+        f"Combinational bypass collision: expected Port 0 (0xAAAA), got {dut.rdata_0_o.value:#x}"
     )
 
     # Clock in write and check committed value
@@ -158,8 +158,8 @@ async def test_bypass_priority_port1_over_port0(dut):
     dut.we_1_i.value = 0
     await Timer(1, unit="ns")
 
-    assert dut.rdata_0_o.value == 0x0000_BBBB, (
-        f"Sequential register collision: expected Port 1 (0xBBBB), got {dut.rdata_0_o.value:#x}"
+    assert dut.rdata_0_o.value == 0x0000_AAAA, (
+        f"Sequential register collision: expected Port 0 (0xAAAA), got {dut.rdata_0_o.value:#x}"
     )
 
 
@@ -199,14 +199,14 @@ async def test_randomized_golden_model(dut):
 
         await Timer(1, unit="ns")
 
-        # Golden bypass calculation for each read port
+        # Golden bypass calculation for each read port: port 0 priority over port 1
         for port_idx, raddr in enumerate(raddrs):
             if raddr == 0:
                 expected = 0
-            elif we1 and (waddr1 == raddr):
-                expected = wdata1
             elif we0 and (waddr0 == raddr):
                 expected = wdata0
+            elif we1 and (waddr1 == raddr):
+                expected = wdata1
             else:
                 expected = golden_rf[raddr]
 
@@ -219,8 +219,8 @@ async def test_randomized_golden_model(dut):
         # Advance clock to commit writes to sequential state
         await RisingEdge(dut.clk_i)
 
-        # Update golden sequential state
-        if we0 and (waddr0 != 0):
-            golden_rf[waddr0] = wdata0
+        # Update golden sequential state: port 0 priority over port 1
         if we1 and (waddr1 != 0):
             golden_rf[waddr1] = wdata1
+        if we0 and (waddr0 != 0):
+            golden_rf[waddr0] = wdata0

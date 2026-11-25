@@ -96,8 +96,7 @@ module branch_resolution
     end
 
     // Register branch resolution and completion
-    always_ff @(posedge clk_i or
-                negedge rst_ni) begin
+    always_ff @(posedge clk_i) begin
 
         if (!rst_ni) begin
             resolve_valid_q <= 1'b0;

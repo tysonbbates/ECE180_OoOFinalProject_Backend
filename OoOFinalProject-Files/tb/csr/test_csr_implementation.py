@@ -128,7 +128,7 @@ async def read_csr(dut, addr, *, tag=1, pdst=4):
 
 @cocotb.test()
 async def test_reset_and_async_reset(dut):
-    """1. Reset clears all CSRs and pending completion; async reset works."""
+    """1. Reset clears all CSRs and pending completion; sync reset works."""
     await reset_dut(dut)
     assert int(dut.issue_ready_o.value) == 1
     assert int(dut.completion_valid_o.value) == 0
@@ -141,10 +141,12 @@ async def test_reset_and_async_reset(dut):
     check_completion(dut, tag=7, pdst=9, value=0)
     assert int(dut.acc_memory_location_o.value) == 0x12345678
 
-    # Asynchronous reset while clock is low (no rising edge needed).
+    # Synchronous reset: combinational issue_ready_o drops immediately,
+    # sequential registers clear on clock edge.
     dut.rst_ni.value = 0
     await settle()
     assert int(dut.issue_ready_o.value) == 0
+    await tick(dut)
     assert int(dut.completion_valid_o.value) == 0
     assert int(dut.acc_memory_location_o.value) == 0
     assert int(dut.acc_length_o.value) == 0
