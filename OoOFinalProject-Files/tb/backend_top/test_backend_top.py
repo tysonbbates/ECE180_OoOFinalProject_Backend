@@ -9,6 +9,9 @@ Verifies top-level backend integration across all subcomponents:
 6. Branch resolution, mispredict detection, dispatch freeze, and speculative flush.
 """
 
+import random
+from collections import deque
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
@@ -484,3 +487,382 @@ async def test_06_branch_mispredict_and_squash(dut):
         await RisingEdge(dut.clk_i)
 
     assert mispredict_seen, "Expected branch mispredict event"
+
+
+# =============================================================================
+# Step 2: Golden Reference Model & Constrained-Random Scoreboard
+# =============================================================================
+
+def s32(val):
+    """Interpret 32-bit unsigned integer as signed 32-bit."""
+    val &= MASK32
+    return val - (1 << 32) if (val & 0x80000000) else val
+
+
+def u32(val):
+    """Truncate to 32-bit unsigned."""
+    return val & MASK32
+
+
+def reference_alu(a, b, op):
+    """Golden reference model for RV32I ALU operations."""
+    a = u32(a)
+    b = u32(b)
+    shamt = b & 0x1F
+
+    if op == ALU_ADD:
+        return u32(a + b)
+    elif op == ALU_SUB:
+        return u32(a - b)
+    elif op == ALU_SLL:
+        return u32(a << shamt)
+    elif op == ALU_SLT:
+        return 1 if (s32(a) < s32(b)) else 0
+    elif op == ALU_SLTU:
+        return 1 if (a < b) else 0
+    elif op == ALU_XOR:
+        return u32(a ^ b)
+    elif op == ALU_SRL:
+        return u32(a >> shamt)
+    elif op == ALU_SRA:
+        return u32(s32(a) >> shamt)
+    elif op == ALU_OR:
+        return u32(a | b)
+    elif op == ALU_AND:
+        return u32(a & b)
+    elif op == ALU_PASS_A:
+        return a
+    elif op == ALU_PASS_B:
+        return b
+    else:
+        return 0
+
+
+class UOPDesc:
+    """Description of a randomized micro-operation."""
+    def __init__(
+        self,
+        rob_tag,
+        alu_op,
+        op_a_sel,
+        op_b_sel,
+        psrc1,
+        psrc2,
+        pdst,
+        has_dest,
+        imm,
+        pc,
+    ):
+        self.rob_tag = rob_tag
+        self.alu_op = alu_op
+        self.op_a_sel = op_a_sel
+        self.op_b_sel = op_b_sel
+        self.psrc1 = psrc1
+        self.psrc2 = psrc2
+        self.pdst = pdst
+        self.has_dest = has_dest
+        self.imm = imm
+        self.pc = pc
+
+    def to_renamed_uop_bits(self):
+        dec = build_decoded_uop(
+            pc=self.pc,
+            uop_class=UOP_ALU,
+            alu_op=self.alu_op,
+            operand_a_sel=self.op_a_sel,
+            operand_b_sel=self.op_b_sel,
+            immediate=self.imm,
+            uses_rs1=1 if self.op_a_sel == OPA_RS1 else 0,
+            uses_rs2=1 if self.op_b_sel == OPB_RS2 else 0,
+            writes_rd=self.has_dest,
+        )
+        return build_renamed_uop(
+            dec,
+            rob_tag=self.rob_tag,
+            psrc1=self.psrc1,
+            psrc2=self.psrc2,
+            pdst=self.pdst,
+            has_destination=self.has_dest,
+        )
+
+
+class ArchitecturalRAT:
+    """Models the Frontend Rename Alias Table (RAT), Free List, and In-Order Commit."""
+    def __init__(self):
+        # Architectural registers x0..x31 initially mapped to p0..p31
+        self.rat = list(range(32))
+        # Free physical registers: p32..p63
+        self.free_list = deque(range(32, 64))
+        # Map rob_tag -> old_pdst to reclaim upon retirement
+        self.rob_to_old_pdst = {}
+
+    def rename_uop(self, rs1_arch, rs2_arch, rd_arch, rob_tag):
+        psrc1 = self.rat[rs1_arch]
+        psrc2 = self.rat[rs2_arch]
+        if rd_arch != 0:
+            pdst = self.free_list.popleft()
+            old_pdst = self.rat[rd_arch]
+            self.rat[rd_arch] = pdst
+            self.rob_to_old_pdst[rob_tag] = old_pdst
+            has_dest = 1
+        else:
+            pdst = 0
+            has_dest = 0
+            self.rob_to_old_pdst[rob_tag] = 0
+        return psrc1, psrc2, pdst, has_dest
+
+    def retire_uop(self, rob_tag):
+        if rob_tag in self.rob_to_old_pdst:
+            old_pdst = self.rob_to_old_pdst.pop(rob_tag)
+            if old_pdst != 0:
+                self.free_list.append(old_pdst)
+
+
+class GoldenScoreboard:
+    """Golden Model and Tag-Indexed Completion Scoreboard."""
+    def __init__(self):
+        self.prf = [0] * 64
+        self.in_flight = {}        # rob_tag -> expected_dict
+        self.done_tags = set()
+        self.rob_order = deque()   # In-order ROB FIFO for retirement
+        self.verified_count = 0
+        self.mismatches = []
+        self.finished = False
+
+    def predict_and_commit(self, uop):
+        """Compute expected result given current PRF state and mark uop in-flight."""
+        if uop.op_a_sel == OPA_ZERO:
+            a = 0
+        elif uop.op_a_sel == OPA_PC:
+            a = uop.pc
+        else:
+            a = 0 if uop.psrc1 == 0 else self.prf[uop.psrc1]
+
+        if uop.op_b_sel == OPB_ZERO:
+            b = 0
+        elif uop.op_b_sel == OPB_IMM:
+            b = uop.imm
+        elif uop.op_b_sel == OPB_FOUR:
+            b = 4
+        else:
+            b = 0 if uop.psrc2 == 0 else self.prf[uop.psrc2]
+
+        result = reference_alu(a, b, uop.alu_op)
+
+        if uop.has_dest and uop.pdst != 0:
+            self.prf[uop.pdst] = result
+
+        expected = {
+            "rob_tag": uop.rob_tag,
+            "writeback_valid": 1 if (uop.has_dest and uop.pdst != 0) else 0,
+            "writeback_pdst": uop.pdst,
+            "value": result,
+            "desc": f"tag={uop.rob_tag} op={uop.alu_op} psrc1={uop.psrc1} psrc2={uop.psrc2} pdst={uop.pdst} a=0x{a:08x} b=0x{b:08x} res=0x{result:08x}",
+        }
+        self.in_flight[uop.rob_tag] = expected
+        self.rob_order.append(uop.rob_tag)
+        return expected
+
+    def check_completion(self, actual):
+        """Check hardware completion against expected values in scoreboard."""
+        tag = actual["rob_tag"]
+        if tag not in self.in_flight:
+            self.mismatches.append(f"Spurious completion for tag {tag}: {actual}")
+            return False
+
+        expected = self.in_flight[tag]
+        errs = []
+        if actual["value"] != expected["value"]:
+            errs.append(f"value: got 0x{actual['value']:08x}, expected 0x{expected['value']:08x}")
+        if actual["writeback_pdst"] != expected["writeback_pdst"]:
+            errs.append(f"pdst: got {actual['writeback_pdst']}, expected {expected['writeback_pdst']}")
+        if actual["writeback_valid"] != expected["writeback_valid"]:
+            errs.append(f"wb_valid: got {actual['writeback_valid']}, expected {expected['writeback_valid']}")
+
+        if errs:
+            msg = f"FAILED [{expected['desc']}]: " + "; ".join(errs)
+            self.mismatches.append(msg)
+            return False
+        else:
+            self.verified_count += 1
+            self.done_tags.add(tag)
+            return True
+
+    def retire_step(self, rat):
+        """Retire instructions in-order from the head of the ROB."""
+        while self.rob_order and self.rob_order[0] in self.done_tags:
+            tag = self.rob_order.popleft()
+            self.done_tags.remove(tag)
+            del self.in_flight[tag]
+            rat.retire_uop(tag)
+
+
+CORNER_VALS = [
+    0x00000000, 0x00000001, 0x00000002, 0xFFFFFFFF, 0xFFFFFFFE,
+    0x7FFFFFFF, 0x80000000, 0x80000001, 0x0000FFFF, 0xFFFF0000,
+    31, 32, 63, 64, 0x55555555, 0xAAAAAAAA
+]
+
+
+def generate_random_uop(rat, rob_tag, recent_rds):
+    """Generate a constrained-random uop using Architectural Renaming."""
+    alu_op = random.choice([
+        ALU_ADD, ALU_SUB, ALU_SLL, ALU_SLT, ALU_SLTU,
+        ALU_XOR, ALU_SRL, ALU_SRA, ALU_OR, ALU_AND,
+        ALU_PASS_A, ALU_PASS_B
+    ])
+
+    # Architectural destination: 10% x0 (NOP), otherwise x1..x31
+    if random.random() < 0.10:
+        rd_arch = 0
+    else:
+        rd_arch = random.randint(1, 31)
+
+    # 40% chance of RAW dependency: pick rs1 from recently written architectural registers
+    if random.random() < 0.40 and recent_rds:
+        rs1_arch = random.choice(recent_rds)
+    elif random.random() < 0.08:
+        rs1_arch = 0
+    else:
+        rs1_arch = random.randint(1, 31)
+
+    if random.random() < 0.40 and recent_rds:
+        rs2_arch = random.choice(recent_rds)
+    elif random.random() < 0.08:
+        rs2_arch = 0
+    else:
+        rs2_arch = random.randint(1, 31)
+
+    # Rename via RAT
+    psrc1, psrc2, pdst, has_dest = rat.rename_uop(rs1_arch, rs2_arch, rd_arch, rob_tag)
+
+    mux_combo = random.choice([
+        (OPA_RS1, OPB_RS2),
+        (OPA_RS1, OPB_IMM),
+        (OPA_ZERO, OPB_RS2),
+        (OPA_ZERO, OPB_IMM),
+        (OPA_PC, OPB_IMM),
+        (OPA_RS1, OPB_FOUR),
+    ])
+    op_a_sel, op_b_sel = mux_combo
+
+    # Immediate generation
+    if random.random() < 0.20:
+        imm = random.choice(CORNER_VALS)
+    elif random.random() < 0.50:
+        imm = random.randint(-2048, 2047) & MASK32
+    else:
+        imm = random.randint(0, MASK32)
+
+    pc = (random.randint(0x1000, 0x10000) & ~0x3) & MASK32
+
+    return UOPDesc(
+        rob_tag=rob_tag,
+        alu_op=alu_op,
+        op_a_sel=op_a_sel,
+        op_b_sel=op_b_sel,
+        psrc1=psrc1,
+        psrc2=psrc2,
+        pdst=pdst,
+        has_dest=has_dest,
+        imm=imm,
+        pc=pc,
+    ), rd_arch
+
+
+async def completion_monitor(dut, scoreboard, rat):
+    """Concurrent monitor collecting completions and retiring in-order."""
+    while not scoreboard.finished:
+        await RisingEdge(dut.clk_i)
+        await Timer(1, unit="ns")
+        if int(dut.completion_valid_0_o.value) == 1:
+            res0 = unpack_completion(dut.completion_0_o.value)
+            scoreboard.check_completion(res0)
+        if int(dut.completion_valid_1_o.value) == 1:
+            res1 = unpack_completion(dut.completion_1_o.value)
+            scoreboard.check_completion(res1)
+        scoreboard.retire_step(rat)
+
+
+@cocotb.test()
+async def test_07_randomized_alu_golden_scoreboard(dut):
+    """Constrained-random test of 1,200+ ALU instructions against Golden Reference Model."""
+    await init_dut(dut)
+
+    rat = ArchitecturalRAT()
+    scoreboard = GoldenScoreboard()
+    TOTAL_UOPS = 1200
+    MAX_IN_FLIGHT = 14
+
+    monitor_task = cocotb.start_soon(completion_monitor(dut, scoreboard, rat))
+
+    dispatched = 0
+    next_tag = 1
+    pending_uops = []
+    recent_rds = deque(maxlen=8)
+    cycle_count = 0
+    max_cycles = 10000
+
+    while dispatched < TOTAL_UOPS and cycle_count < max_cycles:
+        cycle_count += 1
+
+        in_flight_count = len(scoreboard.in_flight)
+        available_slots = MAX_IN_FLIGHT - in_flight_count - len(pending_uops)
+
+        # Replenish pending_uops respecting ROB capacity
+        while len(pending_uops) < 2 and (dispatched + len(pending_uops)) < TOTAL_UOPS and available_slots > 0:
+            uop, rd_arch = generate_random_uop(rat, next_tag, list(recent_rds))
+            if rd_arch != 0:
+                recent_rds.append(rd_arch)
+            next_tag = (next_tag + 1) % 64
+            pending_uops.append(uop)
+            available_slots -= 1
+
+        # Determine offer count (2-wide, 1-wide, or bubble)
+        if len(pending_uops) >= 2 and random.random() < 0.75:
+            offer_count = 2
+        elif len(pending_uops) >= 1 and random.random() < 0.90:
+            offer_count = 1
+        else:
+            offer_count = 0
+
+        # Drive dispatch bundle
+        if offer_count == 2:
+            bundle = build_bundle(pending_uops[0].to_renamed_uop_bits(), pending_uops[1].to_renamed_uop_bits())
+        elif offer_count == 1:
+            bundle = build_bundle(pending_uops[0].to_renamed_uop_bits(), 0)
+        else:
+            bundle = 0
+
+        dut.dispatch_bundle_i.value = bundle
+        dut.dispatch_count_i.value = offer_count
+
+        await Timer(1, unit="ns")
+        accepted = int(dut.dispatch_accept_count_o.value)
+
+        # Commit accepted uops to scoreboard
+        for _ in range(accepted):
+            accepted_uop = pending_uops.pop(0)
+            scoreboard.predict_and_commit(accepted_uop)
+            dispatched += 1
+
+        await RisingEdge(dut.clk_i)
+
+    # Stop dispatch
+    dut.dispatch_count_i.value = 0
+    dut.dispatch_bundle_i.value = 0
+
+    # Drain pipeline
+    drain_cycles = 0
+    while len(scoreboard.in_flight) > 0 and drain_cycles < 300:
+        await RisingEdge(dut.clk_i)
+        drain_cycles += 1
+
+    scoreboard.finished = True
+    await monitor_task
+
+    dut._log.info(f"Verified {scoreboard.verified_count} randomized uops with 0 mismatches over {cycle_count} cycles.")
+    assert len(scoreboard.mismatches) == 0, f"Scoreboard detected mismatches: {scoreboard.mismatches[:5]}"
+    assert scoreboard.verified_count >= TOTAL_UOPS, f"Expected >= {TOTAL_UOPS} verified uops, got {scoreboard.verified_count}"
+    assert len(scoreboard.in_flight) == 0, f"Pipeline did not drain completely; hung uops: {scoreboard.in_flight}"
+
