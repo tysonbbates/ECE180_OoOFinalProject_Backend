@@ -354,8 +354,10 @@ module uiq
         for (int i = 0; i < ISSUE_QUEUE_SIZE; i++) begin
             for (int j = i; j < ISSUE_QUEUE_SIZE; j++) begin
                 if (queue_woken[j].valid && !remove_mask[j] &&
-                    ((j - int'(shift_amt[j])) == i))
+                    ((j - int'(shift_amt[j])) == i)) begin
                     queue_d[i] = queue_woken[j];
+                    break;
+                end
             end
         end
  
