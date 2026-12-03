@@ -21,12 +21,10 @@ module prf
     input  phys_reg_t       raddr_3_i,
     output logic [XLEN-1:0] rdata_3_o,
 
-    // execution unit write port
     input  logic            we_0_i,
     input  phys_reg_t       waddr_0_i,
     input  logic [XLEN-1:0] wdata_0_i,
 
-    // memory unit write port
     input  logic            we_1_i,
     input  phys_reg_t       waddr_1_i,
     input  logic [XLEN-1:0] wdata_1_i

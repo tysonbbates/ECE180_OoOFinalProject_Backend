@@ -27,6 +27,10 @@ async def reset_dut(dut):
     dut.wb_under_branch_1_i.value = 0
 
     dut.branch_mispredict_i.value = 0
+    dut.branch_dispatch_i.value = 0
+    dut.branch_resolve_valid_i.value = 0
+    dut.disp_under_branch_0_i.value = 0
+    dut.disp_under_branch_1_i.value = 0
 
     dut.raddr_0_i.value = 0
     dut.raddr_1_i.value = 0
@@ -254,3 +258,110 @@ async def test_randomized_stress(dut):
 
         golden = exp_comb
         await RisingEdge(dut.clk_i)
+
+
+@cocotb.test()
+async def test_shadow_scoreboard_restoration(dut):
+    """7. Test Case 4: Speculative dispatch clears ready bit; mispredict restores from shadow_ready_q."""
+    await reset_dut(dut)
+
+    # Pre-branch: mark p5 unready (in-flight non-speculative instruction)
+    dut.dispatch_valid_0_i.value = 1
+    dut.has_dest_0_i.value = 1
+    dut.pdst_0_i.value = 5
+    dut.disp_under_branch_0_i.value = 0
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_valid_0_i.value = 0
+
+    # Branch dispatches alongside speculative Lane 1 writing x10 (p10)
+    dut.branch_dispatch_i.value = 1
+    dut.dispatch_valid_1_i.value = 1
+    dut.has_dest_1_i.value = 1
+    dut.pdst_1_i.value = 10
+    dut.disp_under_branch_1_i.value = 1
+
+    dut.raddr_0_i.value = 10
+    dut.raddr_1_i.value = 5
+    await Timer(1, unit="ns")
+    assert int(dut.rready_0_o.value) == 0, "Speculative p10 must become unready"
+    assert int(dut.rready_1_o.value) == 0, "Pre-branch p5 must remain unready"
+
+    await RisingEdge(dut.clk_i)
+    dut.branch_dispatch_i.value = 0
+    dut.dispatch_valid_1_i.value = 0
+    dut.disp_under_branch_1_i.value = 0
+
+    # Dispatch another speculative uop to p11 on the next cycle
+    dut.dispatch_valid_0_i.value = 1
+    dut.has_dest_0_i.value = 1
+    dut.pdst_0_i.value = 11
+    dut.disp_under_branch_0_i.value = 1
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_valid_0_i.value = 0
+    dut.disp_under_branch_0_i.value = 0
+    await Timer(1, unit="ns")
+
+    assert int(dut.checkpoint_valid_o.value) == 1
+    mask = int(dut.ready_table_comb_o.value)
+    assert ((mask >> 10) & 1) == 0, "p10 should be unready before mispredict"
+    assert ((mask >> 11) & 1) == 0, "p11 should be unready before mispredict"
+
+    # Pre-branch p5 completes before mispredict (non-speculative)
+    dut.wb_valid_0_i.value = 1
+    dut.wb_pdst_0_i.value = 5
+    dut.wb_under_branch_0_i.value = 0
+    await RisingEdge(dut.clk_i)
+    dut.wb_valid_0_i.value = 0
+
+    # Branch mispredicts before p10/p11 write back
+    dut.branch_resolve_valid_i.value = 1
+    dut.branch_mispredict_i.value = 1
+    dut.raddr_0_i.value = 10
+    dut.raddr_1_i.value = 11
+    dut.raddr_2_i.value = 5
+    await Timer(1, unit="ns")
+
+    assert int(dut.rready_0_o.value) == 1, "p10 must immediately restore to ready on mispredict"
+    assert int(dut.rready_1_o.value) == 1, "p11 must immediately restore to ready on mispredict"
+    assert int(dut.rready_2_o.value) == 1, "Non-speculative completed p5 must remain ready"
+
+    await RisingEdge(dut.clk_i)
+    dut.branch_resolve_valid_i.value = 0
+    dut.branch_mispredict_i.value = 0
+    await Timer(1, unit="ns")
+
+    assert int(dut.checkpoint_valid_o.value) == 0
+    q_mask = int(dut.ready_table_comb_o.value)
+    assert ((q_mask >> 10) & 1) == 1, "p10 must remain ready sequentially after mispredict"
+    assert ((q_mask >> 11) & 1) == 1, "p11 must remain ready sequentially after mispredict"
+    assert ((q_mask >> 5) & 1) == 1, "p5 must remain ready sequentially after mispredict"
+
+
+@cocotb.test()
+async def test_shadow_correct_branch_resolution(dut):
+    """8. Verify correct branch resolution commits speculative ready state and clears checkpoint."""
+    await reset_dut(dut)
+
+    dut.branch_dispatch_i.value = 1
+    await RisingEdge(dut.clk_i)
+    dut.branch_dispatch_i.value = 0
+
+    # Speculative dispatch to p15
+    dut.dispatch_valid_0_i.value = 1
+    dut.has_dest_0_i.value = 1
+    dut.pdst_0_i.value = 15
+    dut.disp_under_branch_0_i.value = 1
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_valid_0_i.value = 0
+    dut.disp_under_branch_0_i.value = 0
+
+    # Resolve correctly
+    dut.branch_resolve_valid_i.value = 1
+    dut.branch_mispredict_i.value = 0
+    await RisingEdge(dut.clk_i)
+    dut.branch_resolve_valid_i.value = 0
+    await Timer(1, unit="ns")
+
+    assert int(dut.checkpoint_valid_o.value) == 0
+    q_mask = int(dut.ready_table_comb_o.value)
+    assert ((q_mask >> 15) & 1) == 0, "p15 must remain unready when branch was correctly predicted"

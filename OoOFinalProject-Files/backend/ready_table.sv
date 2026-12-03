@@ -33,6 +33,13 @@ module ready_table
 
     input  logic      branch_mispredict_i,
 
+    // Shadow checkpoint recovery control
+    input  logic      branch_dispatch_i,
+    input  logic      branch_resolve_valid_i,
+    input  logic      disp_under_branch_0_i,
+    input  logic      disp_under_branch_1_i,
+    output logic      checkpoint_valid_o,
+
     // 4 query ports for issue queue
     input  phys_reg_t raddr_0_i,
     output logic      rready_0_o,
@@ -50,8 +57,15 @@ module ready_table
     output logic [PHYS_REG_COUNT-1:0] ready_table_comb_o
 );
 
-    // 64-bit ready register
+    // 64-bit active and shadow ready registers
     logic [PHYS_REG_COUNT-1:0] ready_q;
+    logic [PHYS_REG_COUNT-1:0] shadow_ready_q;
+    logic                      checkpoint_valid_q;
+
+    assign checkpoint_valid_o = checkpoint_valid_q;
+
+    logic restore_active;
+    assign restore_active = branch_resolve_valid_i && branch_mispredict_i && checkpoint_valid_q;
 
     // check if we are actually writing a register
     logic wb0_effective, wb1_effective;
@@ -63,60 +77,61 @@ module ready_table
     assign disp0_effective = dispatch_valid_0_i && has_dest_0_i && (pdst_0_i != '0);
     assign disp1_effective = dispatch_valid_1_i && has_dest_1_i && (pdst_1_i != '0);
 
-    // update ready bits on sequential writes/dispatches
-    always_ff @(posedge clk_i) begin
-        if (!rst_ni) begin
-            ready_q    <= '1;
-            ready_q[0] <= 1'b1;
-        end else begin
-            if (wb0_effective) begin
-                ready_q[wb_pdst_0_i] <= 1'b1;
-            end
-            if (wb1_effective) begin
-                ready_q[wb_pdst_1_i] <= 1'b1;
-            end
-            // dispatches override writebacks
-            if (disp0_effective) begin
-                ready_q[pdst_0_i] <= 1'b0;
-            end
-            if (disp1_effective) begin
-                ready_q[pdst_1_i] <= 1'b0;
-            end
-
-            ready_q[0] <= 1'b1;
-        end
-    end
-
-    // combinational bypass
-    function automatic logic is_ready(input phys_reg_t raddr);
-        if (raddr == '0) begin
-            is_ready = 1'b1; // p0 is always ready
-        end else if (disp1_effective && (pdst_1_i == raddr)) begin
-            is_ready = 1'b0; // Dispatched this cycle
-        end else if (disp0_effective && (pdst_0_i == raddr)) begin
-            is_ready = 1'b0; // Dispatched this cycle
-        end else if (wb1_effective && (wb_pdst_1_i == raddr)) begin
-            is_ready = 1'b1; // Completed this cycle
-        end else if (wb0_effective && (wb_pdst_0_i == raddr)) begin
-            is_ready = 1'b1; // Completed this cycle
-        end else begin
-            is_ready = ready_q[raddr];
-        end
-    endfunction
-
-    // 4 query ports
-    assign rready_0_o = is_ready(raddr_0_i);
-    assign rready_1_o = is_ready(raddr_1_i);
-    assign rready_2_o = is_ready(raddr_2_i);
-    assign rready_3_o = is_ready(raddr_3_i);
+    // combinational next active ready vector & pre-branch shadow snapshot vector
+    logic [PHYS_REG_COUNT-1:0] next_ready;
+    logic [PHYS_REG_COUNT-1:0] next_shadow_ready;
 
     always_comb begin
-        ready_table_comb_o = ready_q;
-        if (wb0_effective)   ready_table_comb_o[wb_pdst_0_i] = 1'b1;
-        if (wb1_effective)   ready_table_comb_o[wb_pdst_1_i] = 1'b1;
-        if (disp0_effective) ready_table_comb_o[pdst_0_i]    = 1'b0;
-        if (disp1_effective) ready_table_comb_o[pdst_1_i]    = 1'b0;
-        ready_table_comb_o[0] = 1'b1;
+        next_ready = restore_active ? shadow_ready_q : ready_q;
+        if (wb0_effective)   next_ready[wb_pdst_0_i] = 1'b1;
+        if (wb1_effective)   next_ready[wb_pdst_1_i] = 1'b1;
+        if (!restore_active) begin
+            if (disp0_effective) next_ready[pdst_0_i] = 1'b0;
+            if (disp1_effective) next_ready[pdst_1_i] = 1'b0;
+        end
+        next_ready[0] = 1'b1;
+
+        next_shadow_ready = (branch_dispatch_i && !checkpoint_valid_q) ? ready_q : shadow_ready_q;
+        if (wb0_effective && !wb_under_branch_0_i) next_shadow_ready[wb_pdst_0_i] = 1'b1;
+        if (wb1_effective && !wb_under_branch_1_i) next_shadow_ready[wb_pdst_1_i] = 1'b1;
+        if (branch_dispatch_i && !checkpoint_valid_q) begin
+            if (disp0_effective && !disp_under_branch_0_i) next_shadow_ready[pdst_0_i] = 1'b0;
+            if (disp1_effective && !disp_under_branch_1_i) next_shadow_ready[pdst_1_i] = 1'b0;
+        end
+        next_shadow_ready[0] = 1'b1;
     end
+
+    // update active and shadow ready bits sequentially
+    always_ff @(posedge clk_i) begin
+        if (!rst_ni) begin
+            ready_q            <= '1;
+            shadow_ready_q     <= '1;
+            checkpoint_valid_q <= 1'b0;
+        end else begin
+            ready_q <= next_ready;
+
+            if (restore_active) begin
+                checkpoint_valid_q <= 1'b0;
+            end else if (branch_dispatch_i && !checkpoint_valid_q) begin
+                shadow_ready_q     <= next_shadow_ready;
+                checkpoint_valid_q <= 1'b1;
+            end else begin
+                if (checkpoint_valid_q) begin
+                    shadow_ready_q <= next_shadow_ready;
+                end
+                if (branch_resolve_valid_i && !branch_mispredict_i) begin
+                    checkpoint_valid_q <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // 4 query ports (combinational bypass consistent with ready_table_comb_o)
+    assign rready_0_o = next_ready[raddr_0_i];
+    assign rready_1_o = next_ready[raddr_1_i];
+    assign rready_2_o = next_ready[raddr_2_i];
+    assign rready_3_o = next_ready[raddr_3_i];
+
+    assign ready_table_comb_o = next_ready;
 
 endmodule

@@ -483,8 +483,17 @@ module backend_top
 
 
     // =========================================================================
-    // Physical Register File
+    // Shadow-Checkpointed Physical Register File
     // =========================================================================
+
+    // Detect accepted branch/jump dispatch for shadow snapshot capture
+    logic branch_dispatch;
+    assign branch_dispatch = (fb_if.dispatch_accept_count > 2'd0) &&
+                             (((fb_if.dispatch_bundle.lane0.decoded.uop_class == UOP_BRANCH) ||
+                               (fb_if.dispatch_bundle.lane0.decoded.uop_class == UOP_JUMP)) ||
+                              ((fb_if.dispatch_accept_count == 2'd2) &&
+                               ((fb_if.dispatch_bundle.lane1.decoded.uop_class == UOP_BRANCH) ||
+                                (fb_if.dispatch_bundle.lane1.decoded.uop_class == UOP_JUMP))));
 
     // PRF read ports — source operands for the two dispatch lanes
     phys_reg_t prf_raddr_0, prf_raddr_1, prf_raddr_2, prf_raddr_3;
@@ -494,30 +503,39 @@ module backend_top
     assign prf_raddr_3 = fb_if.dispatch_bundle.lane1.psrc2;
 
     logic [XLEN-1:0] prf_rdata_0, prf_rdata_1, prf_rdata_2, prf_rdata_3;
+    logic            prf_checkpoint_valid;
 
-    prf u_prf (
-        .clk_i     (fb_if.clk_i),
-        .rst_ni    (fb_if.rst_ni),
+    prf_shadow u_prf (
+        .clk_i                  (fb_if.clk_i),
+        .rst_ni                 (fb_if.rst_ni),
 
         // Read ports (issue-side)
-        .raddr_0_i (prf_raddr_0),
-        .rdata_0_o (prf_rdata_0),
-        .raddr_1_i (prf_raddr_1),
-        .rdata_1_o (prf_rdata_1),
-        .raddr_2_i (prf_raddr_2),
-        .rdata_2_o (prf_rdata_2),
-        .raddr_3_i (prf_raddr_3),
-        .rdata_3_o (prf_rdata_3),
+        .raddr_0_i              (prf_raddr_0),
+        .rdata_0_o              (prf_rdata_0),
+        .raddr_1_i              (prf_raddr_1),
+        .rdata_1_o              (prf_rdata_1),
+        .raddr_2_i              (prf_raddr_2),
+        .rdata_2_o              (prf_rdata_2),
+        .raddr_3_i              (prf_raddr_3),
+        .rdata_3_o              (prf_rdata_3),
 
         // Write ports (from completion arbiter)
-        // Write port 0 has priority inside prf.
-        .we_0_i    (prf_we_0),
-        .waddr_0_i (prf_waddr_0),
-        .wdata_0_i (prf_wdata_0),
+        // Write port 0 has priority inside prf_shadow.
+        .we_0_i                 (prf_we_0),
+        .waddr_0_i              (prf_waddr_0),
+        .wdata_0_i              (prf_wdata_0),
 
-        .we_1_i    (prf_we_1),
-        .waddr_1_i (prf_waddr_1),
-        .wdata_1_i (prf_wdata_1)
+        .we_1_i                 (prf_we_1),
+        .waddr_1_i              (prf_waddr_1),
+        .wdata_1_i              (prf_wdata_1),
+
+        // Shadow checkpoint recovery control
+        .branch_dispatch_i      (branch_dispatch),
+        .branch_resolve_valid_i (br_resolve_valid),
+        .branch_mispredict_i    (br_mispredict),
+        .wb_0_under_branch_i    (rt_wb_under_branch_0),
+        .wb_1_under_branch_i    (rt_wb_under_branch_1),
+        .checkpoint_valid_o     (prf_checkpoint_valid)
     );
 
 
@@ -534,30 +552,38 @@ module backend_top
 
     logic rt_rready_0, rt_rready_1, rt_rready_2, rt_rready_3;
     logic [PHYS_REG_COUNT-1:0] rt_ready_vec;
+    logic rt_checkpoint_valid;
 
     ready_table u_ready_table (
-        .clk_i                (fb_if.clk_i),
-        .rst_ni               (fb_if.rst_ni),
+        .clk_i                  (fb_if.clk_i),
+        .rst_ni                 (fb_if.rst_ni),
 
         // Dispatch: IQ drives these — only accepted lanes clear ready bits
-        .dispatch_valid_0_i   (iq_rt_we_0),
-        .has_dest_0_i         (iq_rt_has_dest_0),
-        .pdst_0_i             (iq_rt_pdst_0),
+        .dispatch_valid_0_i     (iq_rt_we_0),
+        .has_dest_0_i           (iq_rt_has_dest_0),
+        .pdst_0_i               (iq_rt_pdst_0),
 
-        .dispatch_valid_1_i   (iq_rt_we_1),
-        .has_dest_1_i         (iq_rt_has_dest_1),
-        .pdst_1_i             (iq_rt_pdst_1),
+        .dispatch_valid_1_i     (iq_rt_we_1),
+        .has_dest_1_i           (iq_rt_has_dest_1),
+        .pdst_1_i               (iq_rt_pdst_1),
 
         // Writeback: mark destination registers ready
-        .wb_valid_0_i         (rt_wb_valid_0),
-        .wb_pdst_0_i          (rt_wb_pdst_0),
-        .wb_under_branch_0_i  (rt_wb_under_branch_0),
+        .wb_valid_0_i           (rt_wb_valid_0),
+        .wb_pdst_0_i            (rt_wb_pdst_0),
+        .wb_under_branch_0_i    (rt_wb_under_branch_0),
 
-        .wb_valid_1_i         (rt_wb_valid_1),
-        .wb_pdst_1_i          (rt_wb_pdst_1),
-        .wb_under_branch_1_i  (rt_wb_under_branch_1),
+        .wb_valid_1_i           (rt_wb_valid_1),
+        .wb_pdst_1_i            (rt_wb_pdst_1),
+        .wb_under_branch_1_i    (rt_wb_under_branch_1),
 
-        .branch_mispredict_i  (br_mispredict),
+        .branch_mispredict_i    (br_mispredict),
+
+        // Shadow checkpoint recovery control
+        .branch_dispatch_i      (branch_dispatch),
+        .branch_resolve_valid_i (br_resolve_valid),
+        .disp_under_branch_0_i  (fb_if.dispatch_bundle.lane0.under_unresolved_branch),
+        .disp_under_branch_1_i  (fb_if.dispatch_bundle.lane1.under_unresolved_branch),
+        .checkpoint_valid_o     (rt_checkpoint_valid),
 
         // IQ query ports
         .raddr_0_i            (rt_raddr_0),

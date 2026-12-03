@@ -866,3 +866,275 @@ async def test_07_randomized_alu_golden_scoreboard(dut):
     assert scoreboard.verified_count >= TOTAL_UOPS, f"Expected >= {TOTAL_UOPS} verified uops, got {scoreboard.verified_count}"
     assert len(scoreboard.in_flight) == 0, f"Pipeline did not drain completely; hung uops: {scoreboard.in_flight}"
 
+
+@cocotb.test()
+async def test_08_shadow_prf_and_ready_table_recovery(dut):
+    """Verify end-to-end shadow PRF & ready_table recovery on branch mispredict."""
+    await init_dut(dut)
+
+    # 1. Establish committed pre-branch state: p5 = 0xAAAA_BBBB
+    dec_init = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=0xAAAA_BBBB,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_init = build_renamed_uop(dec_init, rob_tag=1, psrc1=0, pdst=5, has_destination=1)
+    dut.dispatch_bundle_i.value = build_bundle(uop_init)
+    dut.dispatch_count_i.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.dispatch_accept_count_o.value) == 1
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_count_i.value = 0
+    dut.dispatch_bundle_i.value = 0
+
+    comps = await collect_completions(dut, timeout_cycles=6)
+    assert len(comps) == 1 and comps[0]["value"] == 0xAAAA_BBBB
+    await RisingEdge(dut.clk_i)  # Allow p5 writeback to register into PRF
+
+    # 2. Dispatch non-speculative p1 = p0 + 1 (Lane 0) and BEQ p1, p0 (Lane 1)
+    #    p1 = 1 != 0 -> not taken (actual = 0x2004), predicted = 0x2008 -> MISPREDICT!
+    dec_p1 = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=1,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_p1 = build_renamed_uop(dec_p1, rob_tag=2, psrc1=0, pdst=1, has_destination=1, under_unresolved_branch=0)
+
+    dec_br = build_decoded_uop(
+        pc=0x2000,
+        predicted_next_pc=0x2008,
+        uop_class=UOP_BRANCH,
+        branch_op=BR_BEQ,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_RS2,
+        immediate=8,
+        uses_rs1=1,
+        uses_rs2=1,
+        writes_rd=0,
+    )
+    uop_br = build_renamed_uop(dec_br, rob_tag=3, psrc1=1, psrc2=0, pdst=0, has_destination=0, under_unresolved_branch=0)
+
+    dut.dispatch_bundle_i.value = build_bundle(uop_p1, uop_br)
+    dut.dispatch_count_i.value = 2
+    await Timer(1, unit="ns")
+    assert int(dut.dispatch_accept_count_o.value) == 2
+    await RisingEdge(dut.clk_i)
+
+    # 3. Dispatch speculative overwrite p5 = 0xDEAD_BEEF and speculative unready target p10
+    dec_spec_p5 = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=0xDEAD_BEEF,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_spec_p5 = build_renamed_uop(
+        dec_spec_p5, rob_tag=4, psrc1=0, pdst=5, has_destination=1, under_unresolved_branch=1
+    )
+
+    dec_spec_p10 = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=99,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_spec_p10 = build_renamed_uop(
+        dec_spec_p10, rob_tag=5, psrc1=1, pdst=10, has_destination=1, under_unresolved_branch=1
+    )
+
+    dut.dispatch_bundle_i.value = build_bundle(uop_spec_p5, uop_spec_p10)
+    dut.dispatch_count_i.value = 2
+    await Timer(1, unit="ns")
+    assert int(dut.dispatch_accept_count_o.value) == 2
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_count_i.value = 0
+    dut.dispatch_bundle_i.value = 0
+
+    # 4. Wait for branch mispredict event
+    mispredict_seen = False
+    for _ in range(10):
+        await Timer(1, unit="ns")
+        if int(dut.branch_resolve_valid_o.value) == 1:
+            assert int(dut.branch_mispredict_o.value) == 1
+            assert int(dut.dispatch_accept_count_o.value) == 0
+            mispredict_seen = True
+            await RisingEdge(dut.clk_i)
+            break
+        await RisingEdge(dut.clk_i)
+
+    assert mispredict_seen, "Expected branch mispredict event"
+
+    # Wait one cycle for any completing pre-branch beats to settle cleanly, then dispatch post-recovery consumers
+    await RisingEdge(dut.clk_i)
+
+    # 5. Dispatch consumers reading restored p5 and p10
+    dec_c1 = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=1,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_c1 = build_renamed_uop(dec_c1, rob_tag=6, psrc1=5, pdst=11, has_destination=1)
+
+    dec_c2 = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=7,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_c2 = build_renamed_uop(dec_c2, rob_tag=7, psrc1=10, pdst=12, has_destination=1)
+
+    dut.dispatch_bundle_i.value = build_bundle(uop_c1, uop_c2)
+    dut.dispatch_count_i.value = 2
+    await Timer(1, unit="ns")
+    assert int(dut.dispatch_accept_count_o.value) == 2
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_count_i.value = 0
+    dut.dispatch_bundle_i.value = 0
+
+    found = {}
+    for _ in range(10):
+        await Timer(1, unit="ns")
+        if int(dut.completion_valid_0_o.value) == 1:
+            c = unpack_completion(dut.completion_0_o.value)
+            found[c["rob_tag"]] = c
+        if int(dut.completion_valid_1_o.value) == 1:
+            c = unpack_completion(dut.completion_1_o.value)
+            found[c["rob_tag"]] = c
+        if 6 in found and 7 in found:
+            break
+        await RisingEdge(dut.clk_i)
+
+    assert 6 in found, "Consumer of restored p5 did not complete"
+    assert 7 in found, "Consumer of restored p10 hung (ready bit was not restored)"
+    assert found[6]["value"] == 0xAAAA_BBBC, (
+        f"Expected restored p5 + 1 = 0xAAAABBBC, got 0x{found[6]['value']:08x}"
+    )
+    assert found[7]["value"] == 7, f"Expected p10 + 7 = 7, got {found[7]['value']}"
+
+
+@cocotb.test()
+async def test_09_shadow_prf_correct_branch_resolution(dut):
+    """Verify correct branch resolution retains speculative writes and clears checkpoint."""
+    await init_dut(dut)
+
+    # Pre-branch: p5 = 0x1111_2222
+    dec_init = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=0x1111_2222,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_init = build_renamed_uop(dec_init, rob_tag=1, psrc1=0, pdst=5, has_destination=1)
+    dut.dispatch_bundle_i.value = build_bundle(uop_init)
+    dut.dispatch_count_i.value = 1
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_count_i.value = 0
+    await collect_completions(dut, timeout_cycles=6)
+    await RisingEdge(dut.clk_i)
+
+    # Dispatch correctly predicted branch: BEQ p0, p0 (taken -> 0x3008 == predicted)
+    dec_br = build_decoded_uop(
+        pc=0x3000,
+        predicted_next_pc=0x3008,
+        uop_class=UOP_BRANCH,
+        branch_op=BR_BEQ,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_RS2,
+        immediate=8,
+        uses_rs1=1,
+        uses_rs2=1,
+        writes_rd=0,
+    )
+    uop_br = build_renamed_uop(dec_br, rob_tag=2, psrc1=0, psrc2=0, has_destination=0)
+
+    # Speculative overwrite in Lane 1: p5 = 0x3333_4444
+    dec_spec = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=0x3333_4444,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_spec = build_renamed_uop(dec_spec, rob_tag=3, psrc1=0, pdst=5, has_destination=1, under_unresolved_branch=1)
+
+    dut.dispatch_bundle_i.value = build_bundle(uop_br, uop_spec)
+    dut.dispatch_count_i.value = 2
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_count_i.value = 0
+    dut.dispatch_bundle_i.value = 0
+
+    resolved = False
+    for _ in range(8):
+        await Timer(1, unit="ns")
+        if int(dut.branch_resolve_valid_o.value) == 1:
+            assert int(dut.branch_mispredict_o.value) == 0
+            resolved = True
+            await RisingEdge(dut.clk_i)
+            break
+        await RisingEdge(dut.clk_i)
+    assert resolved, "Expected branch resolution"
+
+    # Allow speculative ALU writeback to commit
+    await RisingEdge(dut.clk_i)
+    await RisingEdge(dut.clk_i)
+
+    # Read p5 via consumer p6 = p5 + 1 -> must see committed speculative value 0x3333_4445
+    dec_cons = build_decoded_uop(
+        uop_class=UOP_ALU,
+        alu_op=ALU_ADD,
+        operand_a_sel=OPA_RS1,
+        operand_b_sel=OPB_IMM,
+        immediate=1,
+        uses_rs1=1,
+        writes_rd=1,
+    )
+    uop_cons = build_renamed_uop(dec_cons, rob_tag=4, psrc1=5, pdst=6, has_destination=1)
+    dut.dispatch_bundle_i.value = build_bundle(uop_cons)
+    dut.dispatch_count_i.value = 1
+    await RisingEdge(dut.clk_i)
+    dut.dispatch_count_i.value = 0
+    dut.dispatch_bundle_i.value = 0
+
+    found = {}
+    for _ in range(8):
+        await Timer(1, unit="ns")
+        if int(dut.completion_valid_0_o.value) == 1:
+            c = unpack_completion(dut.completion_0_o.value)
+            found[c["rob_tag"]] = c
+        if int(dut.completion_valid_1_o.value) == 1:
+            c = unpack_completion(dut.completion_1_o.value)
+            found[c["rob_tag"]] = c
+        if 4 in found:
+            break
+        await RisingEdge(dut.clk_i)
+
+    assert 4 in found, "Consumer of p5 did not complete"
+    assert found[4]["value"] == 0x3333_4445, (
+        f"Expected committed speculative p5 + 1 = 0x33334445, got 0x{found[4]['value']:08x}"
+    )
+
