@@ -43,7 +43,7 @@ module branch_resolution
     logic [XLEN-1:0] actual_next_pc;
     logic [XLEN-1:0] link_value;
 
-    /* verilator lint_off PINCONNECTEMPTY */
+  
     branch_execution_unit branch_exec (
         .rs1_data_i(rs1_data_i),
         .rs2_data_i(rs2_data_i),
@@ -51,12 +51,10 @@ module branch_resolution
         .pc_i(pc_i),
         .immediate_i(immediate_i),
 
-        .branch_taken_o(),
-        .branch_target_o(),
         .actual_next_pc_o(actual_next_pc),
         .link_value_o(link_value)
     );
-    /* verilator lint_on PINCONNECTEMPTY */
+
 
     // Stored branch information
     logic resolve_valid_q;
@@ -75,7 +73,7 @@ module branch_resolution
     assign issue_ready_o =
         rst_ni &&
         !resolve_valid_q &&
-        !completion_pending_q;
+        (!completion_pending_q || completion_ready_i);
 
     assign issue_fire = issue_valid_i && issue_ready_o;
 
