@@ -13,6 +13,7 @@ VERILOG_SOURCES += $(PWD)/../../backend/uiq.sv
 TOPLEVEL = uiq
 COCOTB_TEST_MODULES = test_uiq
 
-EXTRA_ARGS += --timing --quiet-stats -Wno-fatal -Wno-DECLFILENAME -Wno-UNUSEDPARAM -Wno-UNUSEDSIGNAL
+EXTRA_ARGS += --timing --quiet-stats -Wno-fatal -Wno-DECLFILENAME -Wno-UNUSEDPARAM -Wno-UNUSEDSIGNAL -DENABLE_PROTOCOL_ASSERTIONS
+
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

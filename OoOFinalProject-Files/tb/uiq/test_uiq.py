@@ -125,7 +125,7 @@ async def reset_dut(dut):
     await RisingEdge(dut.clk_i)
 
 #-----------------------------------------------------------------------------------------------------
-# TESTS
+# DIRECTED TESTS
 @cocotb.test()
 async def test_reset_state(dut):
     await reset_dut(dut)
@@ -136,7 +136,7 @@ async def test_reset_state(dut):
     assert occupancy==0, f"Reset Occupancy: {occupancy}, Expected: 0"
 
     # Can accept 2 on next cycle if needed from frontend
-    dut.dispatch_count_i.value = 2;
+    dut.dispatch_count_i.value = 2
     await Timer(1, unit="ns")
     accept_count = int(dut.dispatch_accept_count_o.value)
     assert accept_count == 2, f"Dispatch Accept: {accept_count}, Expected: 2"
@@ -152,20 +152,28 @@ async def test_boundaries_and_backpressure(dut):
     await reset_dut(dut)
 
     queue_size = dut.ISSUE_QUEUE_SIZE.value
+    next_tag = 0
     # test accepts 1 on empty queue when fed 1 instruction
+    dut.dispatch_bundle_i.value = mock_uop(rob_tag=next_tag) << 215
+    next_tag += 1
     accepted = await dispatch_instructions(dut, 1)
     assert int(accepted) == 1, f"Failed to accept one instruction on empty queue. Accepted {accepted}, Expected: 1"
     
     #test it accepts 2 for every dispatch of 2 while queue isn't full
     for i in range(7):
+        dut.dispatch_bundle_i.value = (mock_uop(rob_tag=next_tag) << 215) | mock_uop(rob_tag=next_tag + 1)
+        next_tag += 2
         accepted = await dispatch_instructions(dut,2)
         assert int(accepted) == 2,f"Failed to accept 2 instuctions, on cycle {i}. Accepted {accepted}"
 
     # test it only accepts 1 when queue has 15 entries
+    dut.dispatch_bundle_i.value = (mock_uop(rob_tag=next_tag) << 215) | mock_uop(rob_tag=next_tag + 1)
+    next_tag += 2
     accepted = await dispatch_instructions(dut,2)
     assert int(accepted) == 1,f"Failed to backpressure and partial accept. Accepted {accepted}, Expected: 1"
 
     # test queue overflow, accept 0
+    dut.dispatch_bundle_i.value = (mock_uop(rob_tag=next_tag) << 215) | mock_uop(rob_tag=next_tag + 1)
     accepted = await dispatch_instructions(dut, 2)
     assert int(accepted) == 0,f"Overflow failed. Accepted {accepted}, Expected: 0"
 
@@ -386,3 +394,153 @@ async def test_memory_issue_head_of_rob_gating(dut):
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert int(dut.occupancy_q.value) == 0, "Queue should be empty after store issue"
+
+
+#-----------------------------------------------------------------------------------------------
+# UNDIRECTED GOLDEN MODEL TESTING
+from uiq_test_env import (
+    UIQModel,
+    MockBackendEnv,
+    pack_renamed_bundle,
+    pack_execution_result,
+    unpack_uiq_issue,
+    unpack_uiq_entry,
+)
+
+@cocotb.test()
+async def test_constrained_random_uiq(dut):
+    """Run 3,000+ cycles of constrained-random stimulus against UIQModel."""
+    await reset_dut(dut)
+
+    model = UIQModel(
+    issue_queue_size=int(dut.ISSUE_QUEUE_SIZE.value),
+    mem_head_only=bool(int(dut.MEM_HEAD_ONLY.value)),
+)
+
+
+    env = MockBackendEnv()
+
+    cov = {
+        "full_queue": 0,
+        "partial_accept": 0,
+        "mispredict_flush": 0,
+        "branch_correct_resolve": 0,
+        "same_cycle_dispatch_wakeup": 0,
+        "csr_issued": 0,
+        "mid_run_reset": 0,
+        "mem_issued": 0,
+    }
+
+    TOTAL_CYCLES = 10000
+    for cycle in range(TOTAL_CYCLES):
+        # Inject a mid-test reset every 750 cycles while queue is active
+        if cycle in (750, 1500, 2250):
+            dut.rst_ni.value = 0
+            await RisingEdge(dut.clk_i)
+            model.step_ff(rst_n=False)
+            env.reset()
+            await RisingEdge(dut.clk_i)
+            dut.rst_ni.value = 1
+            await Timer(1, unit="ns")
+            assert int(dut.occupancy_q.value) == 0
+            cov["mid_run_reset"] += 1
+            continue
+
+        inp = env.gen_cycle_inputs()
+
+        # Drive DUT inputs
+        dut.dispatch_count_i.value = inp.dispatch_count
+        dut.dispatch_bundle_i.value = pack_renamed_bundle(inp.lane0, inp.lane1)
+
+        dut.prf_src1_val_0_i.value = inp.prf_src1_val_0
+        dut.prf_src1_rdy_0_i.value = int(inp.prf_src1_rdy_0)
+        dut.prf_src2_val_0_i.value = inp.prf_src2_val_0
+        dut.prf_src2_rdy_0_i.value = int(inp.prf_src2_rdy_0)
+
+        dut.prf_src1_val_1_i.value = inp.prf_src1_val_1
+        dut.prf_src1_rdy_1_i.value = int(inp.prf_src1_rdy_1)
+        dut.prf_src2_val_1_i.value = inp.prf_src2_val_1
+        dut.prf_src2_rdy_1_i.value = int(inp.prf_src2_rdy_1)
+
+        dut.completion_valid_0_i.value = int(inp.completion_valid_0)
+        dut.completion_0_i.value = pack_execution_result(inp.completion_0)
+        dut.completion_valid_1_i.value = int(inp.completion_valid_1)
+        dut.completion_1_i.value = pack_execution_result(inp.completion_1)
+
+        dut.branch_resolve_valid_i.value = int(inp.branch_resolve_valid)
+        dut.branch_mispredict_i.value = int(inp.branch_mispredict)
+        dut.branch_result_tag_i.value = inp.branch_result_tag
+        dut.rob_head_tag_i.value = inp.rob_head_tag
+
+        dut.issue_alu0_ready_i.value = int(inp.issue_alu0_ready)
+        dut.issue_alu1_ready_i.value = int(inp.issue_alu1_ready)
+        dut.issue_alu2_ready_i.value = int(inp.issue_alu2_ready)
+        dut.issue_mem_ready_i.value = int(inp.issue_mem_ready)
+        dut.issue_branch_ready_i.value = int(inp.issue_branch_ready)
+        dut.issue_csr_ready_i.value = int(inp.issue_csr_ready)
+
+        # Evaluate combinational logic in both DUT and golden model
+        await Timer(1, unit="ns")
+        exp = model.eval_comb(inp)
+
+        # Check black-box outputs
+        assert int(dut.dispatch_accept_count_o.value) == exp["dispatch_accept_count"], (
+            f"[Cycle {cycle}] accept_count mismatch"
+        )
+        for port in ("alu0", "alu1", "alu2", "mem", "branch", "csr"):
+            dut_v = int(getattr(dut, f"issue_{port}_valid_o").value)
+            exp_v = int(exp[f"issue_{port}_valid"])
+            assert dut_v == exp_v, f"[Cycle {cycle}] {port}_valid mismatch: {dut_v} != {exp_v}"
+            if exp_v:
+                dut_iss = unpack_uiq_issue(int(getattr(dut, f"issue_{port}_o").value))
+                exp_iss = exp[f"issue_{port}"]
+                assert dut_iss == exp_iss, f"[Cycle {cycle}] {port} payload mismatch:\n  DUT={dut_iss}\n  EXP={exp_iss}"
+
+        # Track functional coverage
+        if model.occupancy == 16:
+            cov["full_queue"] += 1
+        if inp.dispatch_count == 2 and exp["dispatch_accept_count"] == 1:
+            cov["partial_accept"] += 1
+        if inp.branch_resolve_valid and inp.branch_mispredict:
+            cov["mispredict_flush"] += 1
+        if inp.branch_resolve_valid and not inp.branch_mispredict:
+            cov["branch_correct_resolve"] += 1
+        if exp["issue_csr_valid"]:
+            cov["csr_issued"] += 1
+        if exp["issue_mem_valid"]:
+            cov["mem_issued"] += 1
+        if exp["dispatch_accept_count"] >= 1:
+            e0 = exp["new_entry_0"]
+            if (inp.lane0.decoded.uses_rs1 and not inp.prf_src1_rdy_0 and e0.src1_ready) or (
+                inp.lane0.decoded.uses_rs2 and not inp.prf_src2_rdy_0 and e0.src2_ready
+            ):
+                cov["same_cycle_dispatch_wakeup"] += 1
+        if exp["dispatch_accept_count"] == 2:
+            e1 = exp["new_entry_1"]
+            if (inp.lane1.decoded.uses_rs1 and not inp.prf_src1_rdy_1 and e1.src1_ready) or (
+                inp.lane1.decoded.uses_rs2 and not inp.prf_src2_rdy_1 and e1.src2_ready
+            ):
+                cov["same_cycle_dispatch_wakeup"] += 1
+
+
+        # Advance sequential clock edge
+        await RisingEdge(dut.clk_i)
+        model.step_ff(rst_n=True)
+        env.update_state(exp)
+
+        # Check white-box sequential state (occupancy_q and queue_q)
+        await Timer(1, unit="ns")
+        dut_occ = int(dut.occupancy_q.value)
+        assert dut_occ == model.occupancy, (
+            f"[Cycle {cycle}] occupancy_q mismatch: DUT={dut_occ}, EXP={model.occupancy}"
+        )
+        for i in range(16):
+            dut_entry = unpack_uiq_entry(int(dut.queue_q[i].value))
+            if i < model.occupancy:
+                assert dut_entry == model.queue[i], (
+                    f"[Cycle {cycle}] queue_q[{i}] mismatch:\n  DUT={dut_entry}\n  EXP={model.queue[i]}"
+                )
+            else:
+                assert not dut_entry.valid, f"[Cycle {cycle}] queue_q[{i}] should be invalid"
+
+    dut._log.info(f"{TOTAL_CYCLES} random cycles passed!\n Coverage summary: {cov}")
