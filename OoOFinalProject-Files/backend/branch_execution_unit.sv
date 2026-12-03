@@ -9,12 +9,13 @@ module branch_execution_unit
     input logic [XLEN-1:0] pc_i, // current program counter
     input logic [XLEN-1:0] immediate_i, // immediate offset for branch target
 
-    output logic branch_taken_o, // indicates if the branch is taken
-    output logic [XLEN-1:0] branch_target_o, // calculated branch target address
     output logic [XLEN-1:0] actual_next_pc_o, // actual next program counter
     output logic [XLEN-1:0] link_value_o // return address for jumps
 );
 
+    logic branch_taken_o; // indicates if the branch is taken
+    logic [XLEN-1:0] branch_target_o; // calculated branch target address
+    
     always_comb begin
         branch_taken_o = 1'b0;
 
