@@ -11,5 +11,3 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
-
-antigravity.md
