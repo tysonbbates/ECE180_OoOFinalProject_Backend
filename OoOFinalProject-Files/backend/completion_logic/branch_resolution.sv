@@ -51,8 +51,6 @@ module branch_resolution
         .pc_i(pc_i),
         .immediate_i(immediate_i),
 
-        .branch_taken_o(),
-        .branch_target_o(),
         .actual_next_pc_o(actual_next_pc),
         .link_value_o(link_value)
     );
