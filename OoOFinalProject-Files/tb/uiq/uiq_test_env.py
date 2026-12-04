@@ -2,6 +2,8 @@ import copy
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Dict, List, Optional, Tuple
+import random
+from collections import deque
 
 class UopClass(IntEnum):
     """Matches uop_class_e in rv32_ooo_pkg.sv."""
@@ -18,7 +20,6 @@ class DecodedUop:
     uop_class: int = UopClass.UOP_ALU
     uses_rs1: bool = False
     uses_rs2: bool = False
-    # Add any other decoded fields you want tracked/compared (pc, immediate, alu_op, etc.)
     extra_bits: int = 0
 @dataclass
 class RenamedUop:
@@ -82,17 +83,12 @@ class UIQInputs:
     issue_branch_ready: bool = False
     issue_csr_ready: bool = False
 class UIQModel:
-    """
-    Cycle-accurate golden model for uiq.sv.
-    Call `eval_comb(inputs)` before RisingEdge(clk_i) to check combinational outputs,
-    and `step_ff(rst_n)` on RisingEdge(clk_i) to advance sequential state.
-    """
-
+    # GOLDEN MODEl
     def __init__(self, issue_queue_size: int = 16, mem_head_only: bool = True):
         self.issue_queue_size = issue_queue_size
         self.mem_head_only = mem_head_only
 
-        # Sequential registers: queue_q (list of active entries) and occupancy_q (len(self.queue))
+        # Sequential registers
         self.queue: List[UIQEntry] = []
         self._next_queue: List[UIQEntry] = []
 
@@ -153,8 +149,8 @@ class UIQModel:
         """Returns lowest index (oldest) from a sorted list of requesting indices."""
         return req_indices[0] if req_indices else None
 
-    # -------------------------------------------------------------------------
-    # Combinational Evaluation (Mirrors all always_comb blocks)
+    # ------------------------
+    # Combinational Evaluation
     def eval_comb(self, inp: UIQInputs) -> dict:
         # 0. Dispatch acceptance / backpressure
         available_space = self.issue_queue_size - len(self.queue)
@@ -163,7 +159,7 @@ class UIQModel:
         elif available_space >= inp.dispatch_count:
             accept_count = inp.dispatch_count
         else:
-            accept_count = available_space  # 0 or 1
+            accept_count = available_space 
 
         # Ready-table dispatch write ports
         rt_dispatch_we_0 = accept_count >= 1
@@ -287,20 +283,14 @@ class UIQModel:
             "new_entry_1": new_entry_1
         }
 
-    # -----------------------------------------------------
-    # Sequential Update (Mirrors always_ff @(posedge clk_i))
+    # -----------------
+    # Sequential Update
     def step_ff(self, rst_n: bool = True):
         if not rst_n:
             self.queue = []
             self._next_queue = []
         else:
             self.queue = self._next_queue
-
-
-import random
-from collections import deque
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
 
 from uiq_test_env import (
     DecodedUop,
