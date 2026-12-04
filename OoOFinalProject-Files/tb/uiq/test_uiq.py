@@ -434,7 +434,8 @@ async def test_constrained_random_uiq(dut):
     TOTAL_CYCLES = 10000
     for cycle in range(TOTAL_CYCLES):
         # Inject a mid-test reset every 750 cycles while queue is active
-        if cycle in (750, 1500, 2250):
+        reset = random.random() < 0.001
+        if reset:
             dut.rst_ni.value = 0
             await RisingEdge(dut.clk_i)
             model.step_ff(rst_n=False)
@@ -526,7 +527,7 @@ async def test_constrained_random_uiq(dut):
         # Advance sequential clock edge
         await RisingEdge(dut.clk_i)
         model.step_ff(rst_n=True)
-        env.update_state(exp)
+        env.update_state(exp, model.queue)
 
         # Check white-box sequential state (occupancy_q and queue_q)
         await Timer(1, unit="ns")

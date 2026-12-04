@@ -612,7 +612,7 @@ class MockBackendEnv:
         self._c1_item = c1_item
         return inp
 
-    def update_state(self, outputs: dict):
+    def update_state(self, outputs: dict, uiq_entries: list):
         """Advance environment state on the rising clock edge based on UIQ outputs."""
         inp = self._last_inputs
         assert inp is not None
@@ -681,12 +681,7 @@ class MockBackendEnv:
         # 5. Advance ROB head (retire oldest tag if it is no longer in UIQ or in-flight exec)
         if self.active_rob_tags:
             head_tag = self.active_rob_tags[0]
+            in_uiq = any(e.uop.rob_tag == head_tag for e in uiq_entries)
             in_exec = any(it.rob_tag == head_tag for it in self.in_flight_exec)
-            # Only retire when no longer executing and randomly ready to commit
-            if not in_exec and random.random() < 0.6:
+            if not in_uiq and not in_exec and random.random() < 0.6:
                 self.active_rob_tags.popleft()
-                # Recycle a physical register occasionally so free_regs never starves
-                if len(self.free_regs) < 12 and len(self.ready_regs) > 32:
-                    candidate = next(r for r in self.ready_regs if r >= 32 and r not in self.busy_pdsts)
-                    self.ready_regs.remove(candidate)
-                    self.free_regs.append(candidate)
